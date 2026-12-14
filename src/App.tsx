@@ -1,12 +1,26 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { ArrowUpRight, Volume2, VolumeX } from 'lucide-react';
-import { ArgosWorld3D, DroneTelemetry } from './components/ArgosWorld3D';
+import { ArrowUpRight, Box, Volume2, VolumeX } from 'lucide-react';
+import {
+  ArgosWorld3D,
+  CustomModelSwap,
+  DroneTelemetry,
+  SlotStatus,
+} from './components/ArgosWorld3D';
 import { MuseumGallery } from './components/MuseumGallery';
 import { ListModeView } from './components/ListModeView';
 import { Minimap } from './components/Minimap';
 import { ContactModal } from './components/ContactModal';
+import { GlbTesterPanel } from './components/GlbTesterPanel';
 import { ZONES, ZoneId } from './data/argosData';
+import { MODEL_MANIFEST, ModelSlotId } from './data/modelManifest';
 import { ambientSound } from './utils/ambientSound';
+
+const INITIAL_SLOT_STATUSES = Object.fromEntries(
+  (Object.keys(MODEL_MANIFEST) as ModelSlotId[]).map((id) => [
+    id,
+    { status: 'loading', source: MODEL_MANIFEST[id].url },
+  ])
+) as Record<ModelSlotId, SlotStatus>;
 
 export function App() {
   const [worldReady, setWorldReady] = useState(false);
@@ -14,9 +28,13 @@ export function App() {
   const [nearbyZone, setNearbyZone] = useState<ZoneId | null>(null);
   const [listMode, setListMode] = useState(false);
   const [contactOpen, setContactOpen] = useState(false);
+  const [glbPanelOpen, setGlbPanelOpen] = useState(false);
   const [contactTopic, setContactTopic] = useState<string | undefined>(undefined);
   const [soundOn, setSoundOn] = useState(false);
   const [showControlHint, setShowControlHint] = useState(true);
+  const [slotStatuses, setSlotStatuses] =
+    useState<Record<ModelSlotId, SlotStatus>>(INITIAL_SLOT_STATUSES);
+  const [customModelSwap, setCustomModelSwap] = useState<CustomModelSwap | null>(null);
   const [flyToRequest, setFlyToRequest] = useState<{
     zoneId: ZoneId;
     autoEnter: boolean;
@@ -30,18 +48,18 @@ export function App() {
     boosting: false,
   });
 
-  // Global Escape handler for clean UX
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         if (contactOpen) setContactOpen(false);
+        else if (glbPanelOpen) setGlbPanelOpen(false);
         else if (activeZone) setActiveZone(null);
         else if (listMode) setListMode(false);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [contactOpen, activeZone, listMode]);
+  }, [contactOpen, glbPanelOpen, activeZone, listMode]);
 
   const handleReady = useCallback(() => {
     setWorldReady(true);
@@ -49,6 +67,7 @@ export function App() {
 
   const handleEnterZone = useCallback((zoneId: ZoneId) => {
     ambientSound.playTone(540);
+    setGlbPanelOpen(false);
     setActiveZone(zoneId);
   }, []);
 
@@ -75,23 +94,47 @@ export function App() {
     setShowControlHint(false);
   }, []);
 
+  const handleSlotStatusChange = useCallback((slotId: ModelSlotId, info: SlotStatus) => {
+    setSlotStatuses((prev) => ({ ...prev, [slotId]: info }));
+  }, []);
+
+  const handleSwapModel = useCallback(
+    (slotId: ModelSlotId, objectUrl: string, fileName: string) => {
+      ambientSound.playTone(580);
+      setCustomModelSwap({ slotId, objectUrl, fileName, nonce: Date.now() });
+    },
+    []
+  );
+
+  const handleResetSlot = useCallback((slotId: ModelSlotId) => {
+    const config = MODEL_MANIFEST[slotId];
+    setCustomModelSwap({
+      slotId,
+      objectUrl: config.url,
+      fileName: config.url,
+      nonce: Date.now(),
+    });
+  }, []);
+
   const nearbyZoneObj = nearbyZone ? ZONES.find((z) => z.id === nearbyZone) : null;
+  const loadedCount = Object.values(slotStatuses).filter((s) => s.status === 'loaded').length;
+  const totalSlots = Object.keys(MODEL_MANIFEST).length;
 
   return (
     <div className="relative w-full h-full overflow-hidden bg-[#050608] text-white">
-      {/* Samsy-inspired 3D Nocturnal Metropolis with Bloom & Chase Cam */}
+      {/* 3D Nocturnal Metropolis with Live GLB Slot Loader */}
       <ArgosWorld3D
         activeZone={activeZone}
         flyToRequest={flyToRequest}
+        customModelSwap={customModelSwap}
         paused={listMode || contactOpen}
         onEnterZone={handleEnterZone}
         onNearbyZoneChange={setNearbyZone}
         onTelemetry={setTelemetry}
+        onSlotStatusChange={handleSlotStatusChange}
         onUserInteracted={handleUserInteracted}
         onReady={handleReady}
       />
-
-      {/* Post-processing (GPU Noise, Vignette, Chromatic Aberration, AgX) handled inside WebGL */}
 
       {/* Ultra-Fast Minimal Preloader Curtain */}
       <div
@@ -121,7 +164,20 @@ export function App() {
           </button>
 
           {!activeZone && (
-            <div className="pointer-events-auto flex items-center gap-5 sm:gap-7 font-mono text-[11px] tracking-[0.18em]">
+            <div className="pointer-events-auto flex items-center gap-4 sm:gap-6 font-mono text-[11px] tracking-[0.16em]">
+              <button
+                onClick={() => setGlbPanelOpen((v) => !v)}
+                className={`inline-flex items-center gap-1.5 transition ${
+                  glbPanelOpen ? 'text-[#B8FF1A]' : 'text-white/65 hover:text-[#B8FF1A]'
+                }`}
+                title="GLB 모델 실시간 교체 테스트"
+              >
+                <Box className="w-3.5 h-3.5" />
+                <span>
+                  GLB ({loadedCount}/{totalSlots})
+                </span>
+              </button>
+
               <button
                 onClick={handleToggleSound}
                 className="hidden sm:inline-flex items-center gap-1.5 text-white/55 hover:text-white transition"
@@ -154,21 +210,21 @@ export function App() {
         </header>
       )}
 
-      {/* Subtle Initial Flight Hint (gracefully fades out once exploring) */}
-      {!activeZone && !listMode && !nearbyZoneObj && (
+      {/* Subtle Initial Flight Hint */}
+      {!activeZone && !listMode && !nearbyZoneObj && !glbPanelOpen && (
         <div
           className={`pointer-events-none fixed top-20 left-1/2 -translate-x-1/2 z-20 transition-opacity duration-700 ${
             showControlHint ? 'opacity-100' : 'opacity-0'
           }`}
         >
           <div className="font-mono text-[10px] sm:text-[11px] tracking-[0.22em] text-white/60 bg-[#050608]/55 backdrop-blur-sm px-4 py-1.5 border border-white/10 whitespace-nowrap">
-            WASD / CLICK TO FLY &nbsp;·&nbsp; DRAG TO ORBIT &nbsp;·&nbsp; SHIFT BOOST &nbsp;·&nbsp; CLICK BILLBOARD TO ENTER
+            WASD / CLICK TO FLY &nbsp;·&nbsp; DRAG TO ORBIT &nbsp;·&nbsp; SHIFT BOOST &nbsp;·&nbsp; CLICK BUILDING TO ENTER
           </div>
         </div>
       )}
 
-      {/* Minimalist Architectural Proximity Prompt */}
-      {!activeZone && !listMode && nearbyZoneObj && (
+      {/* Minimalist Proximity Enter Prompt */}
+      {!activeZone && !listMode && !glbPanelOpen && nearbyZoneObj && (
         <div className="fixed bottom-24 left-1/2 -translate-x-1/2 z-30">
           <button
             onClick={() => handleEnterZone(nearbyZoneObj.id)}
@@ -195,10 +251,9 @@ export function App() {
         </div>
       )}
 
-      {/* Bottom Minimal District Index + Transparent Crosshair Radar */}
+      {/* Bottom Minimal District Index + Crosshair Radar */}
       {!activeZone && !listMode && (
         <div className="pointer-events-none fixed bottom-0 inset-x-0 z-20 flex items-end justify-between px-6 sm:px-10 py-6 gap-4">
-          {/* Editorial 00–06 District Ticker */}
           <nav
             aria-label="ARGOS Districts"
             className="pointer-events-auto flex items-center gap-4 sm:gap-5 overflow-x-auto max-w-full argos-scroll pb-1"
@@ -227,14 +282,26 @@ export function App() {
             })}
           </nav>
 
-          <div className="pointer-events-auto shrink-0">
-            <Minimap
-              telemetry={telemetry}
-              nearbyZone={nearbyZone}
-              onSelectZone={(id) => handleFlyTo(id, false)}
-            />
-          </div>
+          {!glbPanelOpen && (
+            <div className="pointer-events-auto shrink-0">
+              <Minimap
+                telemetry={telemetry}
+                nearbyZone={nearbyZone}
+                onSelectZone={(id) => handleFlyTo(id, false)}
+              />
+            </div>
+          )}
         </div>
+      )}
+
+      {/* Live GLB Tester Panel */}
+      {glbPanelOpen && !activeZone && !listMode && (
+        <GlbTesterPanel
+          slotStatuses={slotStatuses}
+          onSwapModel={handleSwapModel}
+          onResetSlot={handleResetSlot}
+          onClose={() => setGlbPanelOpen(false)}
+        />
       )}
 
       {/* Live-3D Split Editorial Gallery Curtain */}

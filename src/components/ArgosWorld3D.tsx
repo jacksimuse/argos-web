@@ -15,6 +15,8 @@ import {
 } from 'postprocessing';
 import gsap from 'gsap';
 import { ZONES, ZoneConfig, ZoneId } from '../data/argosData';
+import { MODEL_MANIFEST, ModelSlotId } from '../data/modelManifest';
+import { loadGLBSlot } from '../utils/glbLoader';
 
 export interface DroneTelemetry {
   x: number;
@@ -24,13 +26,27 @@ export interface DroneTelemetry {
   boosting: boolean;
 }
 
+export interface SlotStatus {
+  status: 'loading' | 'loaded' | 'error';
+  source: string;
+}
+
+export interface CustomModelSwap {
+  slotId: ModelSlotId;
+  objectUrl: string;
+  fileName: string;
+  nonce: number;
+}
+
 interface ArgosWorld3DProps {
   activeZone: ZoneId | null;
   flyToRequest: { zoneId: ZoneId; autoEnter: boolean; nonce: number } | null;
+  customModelSwap: CustomModelSwap | null;
   paused: boolean;
   onEnterZone: (zoneId: ZoneId) => void;
   onNearbyZoneChange: (zoneId: ZoneId | null) => void;
   onTelemetry: (telemetry: DroneTelemetry) => void;
+  onSlotStatusChange: (slotId: ModelSlotId, info: SlotStatus) => void;
   onUserInteracted: () => void;
   onReady: () => void;
 }
@@ -152,7 +168,7 @@ function createBillboardMaterial(texture: THREE.CanvasTexture, accentHex: string
   });
 }
 
-/** Custom GLSL wet reflective nocturnal concrete floor with specular puddles & light pools */
+/** Custom GLSL wet reflective nocturnal concrete floor */
 function createWetFloorMaterial(): THREE.ShaderMaterial {
   const zonePositions = ZONES.map((z) => new THREE.Vector2(z.position[0], z.position[1]));
   const zoneColors = ZONES.map((z) => new THREE.Color(z.color));
@@ -201,29 +217,24 @@ function createWetFloorMaterial(): THREE.ShaderMaterial {
         vec2 p = vWorldPos.xz;
         float distFromCenter = length(p);
 
-        // Multi-scale wet asphalt micro-grain + rain puddles
         float puddle = noise(p * 0.13) * 0.6 + noise(p * 0.42 + 2.1) * 0.3 + noise(p * 1.4) * 0.1;
         float wetness = smoothstep(0.35, 0.72, puddle);
 
-        // Fresnel grazing sheen for realistic wet street reflectance
         vec3 viewDir = normalize(cameraPosition - vWorldPos);
         float fresnel = pow(1.0 - max(dot(viewDir, vec3(0.0, 1.0, 0.0)), 0.0), 3.0);
 
         vec3 col = mix(vec3(0.022, 0.026, 0.035), vec3(0.052, 0.062, 0.084), wetness);
         col += vec3(0.03, 0.045, 0.075) * fresnel * wetness;
 
-        // Subtle poured concrete architectural joints
         vec2 g1 = abs(fract(p / 6.0 - 0.5) - 0.5) / fwidth(p / 6.0);
         float line1 = 1.0 - min(min(g1.x, g1.y), 1.0);
         col += vec3(0.07, 0.09, 0.12) * line1 * 0.34 * smoothstep(74.0, 18.0, distFromCenter);
 
-        // Subtle plaza guide rings
         float r1 = smoothstep(0.14, 0.0, abs(distFromCenter - 11.5));
         float r2 = smoothstep(0.16, 0.0, abs(distFromCenter - 34.0));
         col += vec3(0.72, 1.0, 0.1) * r1 * 0.28;
         col += vec3(0.24, 0.36, 0.54) * r2 * 0.34;
 
-        // Wet puddle reflections under each architectural monument
         for (int i = 0; i < 7; i++) {
           float d = length(p - uZonePos[i]);
           float pool = exp(-d * 0.09) * (0.32 + wetness * 0.95) * (1.0 + fresnel * 0.8);
@@ -231,7 +242,6 @@ function createWetFloorMaterial(): THREE.ShaderMaterial {
           col += uZoneCol[i] * pool * 0.28 * ripple;
         }
 
-        // Real-time wet reflection beneath the hovering Scout Drone
         float droneDist = length(p - uDronePos);
         float dronePool = exp(-droneDist * 0.4) * (0.55 + wetness * 0.85);
         col += vec3(0.72, 1.0, 0.1) * dronePool * 0.48;
@@ -267,13 +277,26 @@ function addCrispEdges(
   return line;
 }
 
+function disposeObject3D(root: THREE.Object3D) {
+  root.traverse((obj) => {
+    if ((obj as THREE.Mesh).isMesh) {
+      const mesh = obj as THREE.Mesh;
+      mesh.geometry?.dispose();
+      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      mats.forEach((m) => m?.dispose());
+    }
+  });
+}
+
 export const ArgosWorld3D: React.FC<ArgosWorld3DProps> = ({
   activeZone,
   flyToRequest,
+  customModelSwap,
   paused,
   onEnterZone,
   onNearbyZoneChange,
   onTelemetry,
+  onSlotStatusChange,
   onUserInteracted,
   onReady,
 }) => {
@@ -284,12 +307,18 @@ export const ArgosWorld3D: React.FC<ArgosWorld3DProps> = ({
   const onEnterZoneRef = useRef(onEnterZone);
   const onNearbyZoneChangeRef = useRef(onNearbyZoneChange);
   const onTelemetryRef = useRef(onTelemetry);
+  const onSlotStatusChangeRef = useRef(onSlotStatusChange);
   const onUserInteractedRef = useRef(onUserInteracted);
   const autopilotRef = useRef<{
     targetX: number;
     targetZ: number;
     enterZoneId: ZoneId | null;
   } | null>(null);
+
+  // Imperative GLB mount function exposed to customModelSwap effect
+  const mountSlotFnRef = useRef<
+    ((slotId: ModelSlotId, overrideUrl?: string, sourceName?: string) => Promise<void>) | null
+  >(null);
 
   // GSAP-driven camera choreography state
   const zoneFocusBlendRef = useRef({ weight: 0 });
@@ -342,8 +371,9 @@ export const ArgosWorld3D: React.FC<ArgosWorld3DProps> = ({
     onEnterZoneRef.current = onEnterZone;
     onNearbyZoneChangeRef.current = onNearbyZoneChange;
     onTelemetryRef.current = onTelemetry;
+    onSlotStatusChangeRef.current = onSlotStatusChange;
     onUserInteractedRef.current = onUserInteracted;
-  }, [onEnterZone, onNearbyZoneChange, onTelemetry, onUserInteracted]);
+  }, [onEnterZone, onNearbyZoneChange, onTelemetry, onSlotStatusChange, onUserInteracted]);
 
   useEffect(() => {
     if (!flyToRequest) return;
@@ -356,11 +386,31 @@ export const ArgosWorld3D: React.FC<ArgosWorld3DProps> = ({
     };
   }, [flyToRequest]);
 
+  // Live .glb runtime swap when user drops/picks a local .glb file in the Tester!
+  useEffect(() => {
+    if (!customModelSwap || !mountSlotFnRef.current) return;
+    mountSlotFnRef.current(
+      customModelSwap.slotId,
+      customModelSwap.objectUrl,
+      customModelSwap.fileName
+    );
+    if (customModelSwap.slotId !== 'drone') {
+      const zone = ZONES.find((z) => z.id === customModelSwap.slotId);
+      if (zone) {
+        autopilotRef.current = {
+          targetX: zone.position[0] + zone.approachOffset[0],
+          targetZ: zone.position[1] + zone.approachOffset[1],
+          enterZoneId: null,
+        };
+      }
+    }
+  }, [customModelSwap]);
+
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
 
-    // 1. High-Performance WebGL2 Renderer + Physical IBL Environment
+    // 1. Renderer + Physical IBL Environment
     const renderer = new THREE.WebGLRenderer({
       powerPreference: 'high-performance',
       antialias: false,
@@ -370,19 +420,18 @@ export const ArgosWorld3D: React.FC<ArgosWorld3DProps> = ({
     const dpr = Math.min(window.devicePixelRatio, 1.75);
     renderer.setPixelRatio(dpr);
     renderer.setSize(container.clientWidth, container.clientHeight);
-    renderer.toneMapping = THREE.NoToneMapping; // Handled by pmndrs AgX ToneMappingEffect!
+    renderer.toneMapping = THREE.NoToneMapping;
     container.appendChild(renderer.domElement);
 
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(0x05060a);
     scene.fog = new THREE.FogExp2(0x05060a, 0.0108);
 
-    // Physical studio IBL reflections (makes metals & glass look genuinely physical, 0 KB)
     const pmrem = new THREE.PMREMGenerator(renderer);
     const roomEnv = new RoomEnvironment();
     const envRT = pmrem.fromScene(roomEnv, 0.04);
     scene.environment = envRT.texture;
-    scene.environmentIntensity = 0.58;
+    scene.environmentIntensity = 0.65;
     roomEnv.dispose();
     pmrem.dispose();
 
@@ -393,7 +442,7 @@ export const ArgosWorld3D: React.FC<ArgosWorld3DProps> = ({
       260
     );
 
-    // 2. pmndrs/postprocessing Filmic Pipeline (Mipmap Bloom + Chromatic Aberration + GPU Grain + Vignette + AgX)
+    // 2. pmndrs/postprocessing Filmic Pipeline (Mipmap Bloom + Chromatic Aberration + Grain + Vignette + AgX)
     const composer = new EffectComposer(renderer, {
       frameBufferType: THREE.HalfFloatType,
       multisampling: 4,
@@ -442,40 +491,40 @@ export const ArgosWorld3D: React.FC<ArgosWorld3DProps> = ({
     );
 
     // 3. Atmospheric Nocturnal Lighting
-    const hemi = new THREE.HemisphereLight(0x8fb4ff, 0x090b12, 0.68);
-    scene.add(hemi);
+    scene.add(new THREE.HemisphereLight(0x8fb4ff, 0x090b12, 0.72));
 
-    const keyLight = new THREE.DirectionalLight(0xe4eeff, 1.25);
+    const keyLight = new THREE.DirectionalLight(0xe4eeff, 1.3);
     keyLight.position.set(36, 56, 26);
     scene.add(keyLight);
 
-    const backRim = new THREE.DirectionalLight(0x3b82f6, 0.75);
+    const backRim = new THREE.DirectionalLight(0x3b82f6, 0.8);
     backRim.position.set(-42, 24, -36);
     scene.add(backRim);
 
-    // 4. Wet Reflective Asphalt Floor (Custom GLSL Shader)
+    // 4. Wet Reflective Asphalt Floor
     const wetFloorMat = createWetFloorMaterial();
     const floor = new THREE.Mesh(new THREE.CircleGeometry(132, 72), wetFloorMat);
     floor.rotation.x = -Math.PI / 2;
     floor.name = 'ground';
     scene.add(floor);
 
-    // 5. Surrounding Nocturnal Metropolis Skyline (InstancedMesh: 170 towers in 1 draw call)
+    // 5. Surrounding Metropolis Skyline (170 towers in 1 InstancedMesh draw call)
     const towerCount = 170;
     const towerTex = createSkyscraperTexture();
-    const towerGeo = new THREE.BoxGeometry(1, 1, 1);
-    const towerMat = new THREE.MeshStandardMaterial({
-      map: towerTex,
-      emissiveMap: towerTex,
-      emissive: new THREE.Color(0xffffff),
-      emissiveIntensity: 0.75,
-      roughness: 0.42,
-      metalness: 0.62,
-    });
-    const skyline = new THREE.InstancedMesh(towerGeo, towerMat, towerCount);
+    const skyline = new THREE.InstancedMesh(
+      new THREE.BoxGeometry(1, 1, 1),
+      new THREE.MeshStandardMaterial({
+        map: towerTex,
+        emissiveMap: towerTex,
+        emissive: new THREE.Color(0xffffff),
+        emissiveIntensity: 0.75,
+        roughness: 0.42,
+        metalness: 0.62,
+      }),
+      towerCount
+    );
     const dummy = new THREE.Object3D();
     const beaconPositions: THREE.Vector3[] = [];
-
     for (let i = 0; i < towerCount; i++) {
       const angle = (i / towerCount) * Math.PI * 2 + (Math.random() - 0.5) * 0.12;
       const dist = 52 + Math.random() * 58;
@@ -484,16 +533,12 @@ export const ArgosWorld3D: React.FC<ArgosWorld3DProps> = ({
       const h = 14 + Math.pow(Math.random(), 1.35) * 54;
       const x = Math.cos(angle) * dist;
       const z = Math.sin(angle) * dist;
-
       dummy.position.set(x, h * 0.5, z);
       dummy.scale.set(w, h, d);
       dummy.rotation.y = Math.floor(Math.random() * 4) * (Math.PI / 2);
       dummy.updateMatrix();
       skyline.setMatrixAt(i, dummy.matrix);
-
-      if (h > 40 && i % 3 === 0) {
-        beaconPositions.push(new THREE.Vector3(x, h + 0.6, z));
-      }
+      if (h > 40 && i % 3 === 0) beaconPositions.push(new THREE.Vector3(x, h + 0.6, z));
     }
     skyline.instanceMatrix.needsUpdate = true;
     scene.add(skyline);
@@ -507,33 +552,31 @@ export const ArgosWorld3D: React.FC<ArgosWorld3DProps> = ({
       return m;
     });
 
-    // 6. Living Orbital City Light Streams
-    interface TrafficStreak {
+    // 6. Living Orbital City Light Streams + Rain
+    const trafficStreaks: Array<{
       mesh: THREE.Mesh;
       radius: number;
       angle: number;
       speed: number;
       y: number;
-    }
-    const trafficStreaks: TrafficStreak[] = [];
+    }> = [];
     const streakGeo = new THREE.BoxGeometry(0.16, 0.12, 4.2);
     const streakColors = [0xb8ff1a, 0x4da3ff, 0xff5c7a, 0xffffff, 0xffb84d];
     for (let i = 0; i < 42; i++) {
-      const col = streakColors[i % streakColors.length];
-      const mesh = new THREE.Mesh(streakGeo, new THREE.MeshBasicMaterial({ color: col }));
-      const radius = 43 + (i % 4) * 5.2;
-      const dir = i % 2 === 0 ? 1 : -1;
+      const mesh = new THREE.Mesh(
+        streakGeo,
+        new THREE.MeshBasicMaterial({ color: streakColors[i % streakColors.length] })
+      );
       trafficStreaks.push({
         mesh,
-        radius,
+        radius: 43 + (i % 4) * 5.2,
         angle: Math.random() * Math.PI * 2,
-        speed: dir * (0.12 + Math.random() * 0.16),
+        speed: (i % 2 === 0 ? 1 : -1) * (0.12 + Math.random() * 0.16),
         y: 3.5 + (i % 5) * 4.2,
       });
       scene.add(mesh);
     }
 
-    // Subtle Atmospheric Rain Particles
     const rainCount = 340;
     const rainPositions = new Float32Array(rainCount * 3);
     for (let i = 0; i < rainCount; i++) {
@@ -543,78 +586,55 @@ export const ArgosWorld3D: React.FC<ArgosWorld3DProps> = ({
     }
     const rainGeo = new THREE.BufferGeometry();
     rainGeo.setAttribute('position', new THREE.BufferAttribute(rainPositions, 3));
-    const rainPoints = new THREE.Points(
-      rainGeo,
-      new THREE.PointsMaterial({
-        color: 0xa6c4ee,
-        size: 0.14,
-        transparent: true,
-        opacity: 0.3,
-      })
+    scene.add(
+      new THREE.Points(
+        rainGeo,
+        new THREE.PointsMaterial({ color: 0xa6c4ee, size: 0.14, transparent: true, opacity: 0.3 })
+      )
     );
-    scene.add(rainPoints);
 
-    // Physical PBR Materials (catch real RoomEnvironment IBL reflections!)
     const obsidianMat = new THREE.MeshPhysicalMaterial({
       color: 0x0e1118,
       roughness: 0.26,
       metalness: 0.78,
       clearcoat: 0.45,
-      clearcoatRoughness: 0.25,
     });
     const brushedSteel = new THREE.MeshStandardMaterial({
       color: 0x2c3342,
       roughness: 0.24,
       metalness: 0.9,
     });
-    const matteArchWhite = new THREE.MeshStandardMaterial({
-      color: 0xdce3ed,
-      roughness: 0.4,
-      metalness: 0.22,
-    });
-    const darkGlass = new THREE.MeshPhysicalMaterial({
-      color: 0x0b101a,
-      roughness: 0.08,
-      metalness: 0.15,
-      transmission: 0.2,
-      reflectivity: 0.95,
-      clearcoat: 1.0,
-      transparent: true,
-      opacity: 0.84,
-    });
 
-    const clickableMeshes: THREE.Object3D[] = [];
-    const billboardMaterials: Map<ZoneId, THREE.ShaderMaterial> = new Map();
-    const portalBeacons: Map<ZoneId, THREE.Mesh> = new Map();
-    const animatedCallbacks: Array<(t: number, dt: number) => void> = [];
+    // Dynamic registries for raycasting, animations, and live GLB slot swapping
+    const staticClickables: THREE.Object3D[] = [];
+    const slotClickables = new Map<ModelSlotId, THREE.Object3D[]>();
+    const slotContainers = new Map<ModelSlotId, THREE.Group>();
+    const slotMixers = new Map<ModelSlotId, THREE.AnimationMixer>();
+    const billboardMaterials = new Map<ZoneId, THREE.ShaderMaterial>();
+    const portalBeacons = new Map<ZoneId, THREE.Mesh>();
 
-    // 7. Build Monumental Central HUB + 6 Architectural Districts + In-World LED Billboards
+    const getAllClickables = () => {
+      const list = [...staticClickables];
+      slotClickables.forEach((arr) => list.push(...arr));
+      return list;
+    };
+
+    // 7. Build Zone Plinths, Billboards, and Empty GLB Model Slots (for HUB + 6 Districts)
     ZONES.forEach((zone) => {
       const colorNum = new THREE.Color(zone.color).getHex();
-      const neonMat = new THREE.MeshBasicMaterial({ color: colorNum });
-      const softGlowMat = new THREE.MeshStandardMaterial({
-        color: colorNum,
-        emissive: colorNum,
-        emissiveIntensity: 1.8,
-        roughness: 0.18,
-      });
-
       const group = new THREE.Group();
       group.position.set(zone.position[0], 0, zone.position[1]);
       group.userData.zoneId = zone.id;
       scene.add(group);
 
+      // Glowing radial boulevard spine
       if (zone.id !== 'hub') {
         const dx = zone.position[0];
         const dz = zone.position[1];
         const dist = Math.hypot(dx, dz);
         const strip = new THREE.Mesh(
           new THREE.PlaneGeometry(0.12, dist - 14),
-          new THREE.MeshBasicMaterial({
-            color: colorNum,
-            transparent: true,
-            opacity: 0.55,
-          })
+          new THREE.MeshBasicMaterial({ color: colorNum, transparent: true, opacity: 0.55 })
         );
         strip.rotation.x = -Math.PI / 2;
         strip.rotation.z = Math.atan2(dx, dz);
@@ -622,7 +642,8 @@ export const ArgosWorld3D: React.FC<ArgosWorld3DProps> = ({
         scene.add(strip);
       }
 
-      const baseW = zone.id === 'hub' ? 7.6 : 10.4;
+      // Brutalist Plinth
+      const baseW = zone.id === 'hub' ? 8.4 : 11.0;
       const plinth = new THREE.Mesh(
         new THREE.BoxGeometry(baseW, 0.42, baseW * 0.85),
         obsidianMat
@@ -630,10 +651,10 @@ export const ArgosWorld3D: React.FC<ArgosWorld3DProps> = ({
       plinth.position.y = 0.21;
       plinth.userData.zoneId = zone.id;
       group.add(plinth);
-      clickableMeshes.push(plinth);
-
+      staticClickables.push(plinth);
       addCrispEdges(group, baseW + 0.06, 0.44, baseW * 0.85 + 0.06, colorNum, 0, 0.22, 0, 0.65);
 
+      // Floor Portal Pad
       const portalPad = new THREE.Mesh(
         new THREE.RingGeometry(1.1, 1.28, 40),
         new THREE.MeshBasicMaterial({
@@ -648,13 +669,14 @@ export const ArgosWorld3D: React.FC<ArgosWorld3DProps> = ({
       portalPad.userData.zoneId = zone.id;
       group.add(portalPad);
       portalBeacons.set(zone.id, portalPad);
-      clickableMeshes.push(portalPad);
+      staticClickables.push(portalPad);
 
-      const pLight = new THREE.PointLight(colorNum, zone.id === 'hub' ? 24 : 20, 26, 1.7);
-      pLight.position.set(0, 6.5, 0);
+      // District Point Light
+      const pLight = new THREE.PointLight(colorNum, zone.id === 'hub' ? 28 : 22, 28, 1.6);
+      pLight.position.set(0, 7.5, 0);
       group.add(pLight);
 
-      // In-World Architectural LED Billboard
+      // In-World Architectural LED Billboard (behind the .glb building facing plaza!)
       const bbTex = createBillboardTexture(zone);
       const bbMat = createBillboardMaterial(bbTex, zone.color);
       billboardMaterials.set(zone.id, bbMat);
@@ -666,289 +688,64 @@ export const ArgosWorld3D: React.FC<ArgosWorld3DProps> = ({
       bbGroup.rotation.y = faceAngle;
       group.add(bbGroup);
 
+      const bbY = zone.id === 'hub' ? 9.6 : 9.4;
+      const bbZ = -3.4;
       const bbFrame = new THREE.Mesh(
         new THREE.BoxGeometry(bbWidth + 0.35, bbHeight + 0.35, 0.36),
         brushedSteel
       );
-      const bbY = zone.id === 'hub' ? 8.2 : 7.8;
-      bbFrame.position.set(0, bbY, -1.6);
+      bbFrame.position.set(0, bbY, bbZ);
       bbFrame.userData.zoneId = zone.id;
       bbGroup.add(bbFrame);
-      clickableMeshes.push(bbFrame);
+      staticClickables.push(bbFrame);
 
       const bbScreen = new THREE.Mesh(new THREE.PlaneGeometry(bbWidth, bbHeight), bbMat);
-      bbScreen.position.set(0, bbY, -1.4);
+      bbScreen.position.set(0, bbY, bbZ + 0.2);
       bbScreen.userData.zoneId = zone.id;
       bbGroup.add(bbScreen);
-      clickableMeshes.push(bbScreen);
+      staticClickables.push(bbScreen);
 
       const pylonL = new THREE.Mesh(
-        new THREE.BoxGeometry(0.26, bbY - bbHeight * 0.4, 0.26),
+        new THREE.BoxGeometry(0.24, bbY - bbHeight * 0.4, 0.24),
         brushedSteel
       );
-      pylonL.position.set(-bbWidth * 0.38, (bbY - bbHeight * 0.4) * 0.5, -1.6);
+      pylonL.position.set(-bbWidth * 0.38, (bbY - bbHeight * 0.4) * 0.5, bbZ);
       const pylonR = pylonL.clone();
       pylonR.position.x = bbWidth * 0.38;
       bbGroup.add(pylonL, pylonR);
 
-      if (zone.id === 'hub') {
-        const tower = new THREE.Mesh(new THREE.BoxGeometry(2.6, 13.5, 2.6), obsidianMat);
-        tower.position.set(0, 6.9, -2.5);
-        tower.userData.zoneId = zone.id;
-        group.add(tower);
-        clickableMeshes.push(tower);
-
-        const spine = new THREE.Mesh(new THREE.BoxGeometry(0.16, 13.2, 2.7), neonMat);
-        spine.position.set(0, 6.9, -2.5);
-        group.add(spine);
-
-        const gyroA = new THREE.Mesh(new THREE.TorusGeometry(3.4, 0.055, 12, 64), brushedSteel);
-        gyroA.position.set(0, 3.6, 0.6);
-        const gyroB = new THREE.Mesh(new THREE.TorusGeometry(4.1, 0.04, 12, 64), neonMat);
-        gyroB.position.set(0, 3.6, 0.6);
-        group.add(gyroA, gyroB);
-
-        const skyBeam = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.6, 2.8, 38, 24, 1, true),
-          new THREE.MeshBasicMaterial({
-            color: 0xb8ff1a,
-            transparent: true,
-            opacity: 0.04,
-            side: THREE.DoubleSide,
-            depthWrite: false,
-          })
-        );
-        skyBeam.position.set(0, 20, -2.5);
-        group.add(skyBeam);
-
-        animatedCallbacks.push((t) => {
-          gyroA.rotation.x = t * 0.38;
-          gyroA.rotation.y = t * 0.28;
-          gyroB.rotation.z = -t * 0.25;
-          gyroB.rotation.x = Math.PI / 3 + Math.sin(t * 0.5) * 0.18;
-        });
-      } else if (zone.id === 'exhibition') {
-        const hall = new THREE.Mesh(new THREE.BoxGeometry(8.4, 4.2, 5.4), darkGlass);
-        hall.position.set(0, 2.5, 0.6);
-        hall.userData.zoneId = zone.id;
-        group.add(hall);
-        clickableMeshes.push(hall);
-
-        const roof = new THREE.Mesh(new THREE.BoxGeometry(9.6, 0.42, 6.4), matteArchWhite);
-        roof.position.set(0, 4.75, 0.6);
-        group.add(roof);
-        addCrispEdges(group, 9.65, 1.15, 6.45, colorNum, 0, 5.25, 0.6, 0.72);
-
-        const sculpture = new THREE.Mesh(new THREE.OctahedronGeometry(1.15, 0), softGlowMat);
-        sculpture.position.set(0, 2.5, 0.6);
-        group.add(sculpture);
-        animatedCallbacks.push((t) => {
-          sculpture.rotation.y = t * 0.65;
-          sculpture.position.y = 2.5 + Math.sin(t * 1.8) * 0.22;
-        });
-      } else if (zone.id === 'ceremony') {
-        const water = new THREE.Mesh(
-          new THREE.BoxGeometry(8.2, 0.3, 3.8),
-          new THREE.MeshPhysicalMaterial({
-            color: 0x0e2f6e,
-            emissive: 0x16449c,
-            emissiveIntensity: 0.7,
-            roughness: 0.08,
-            clearcoat: 1.0,
-          })
-        );
-        water.position.set(0, 0.52, 0.6);
-        group.add(water);
-
-        const subGroup = new THREE.Group();
-        const hull = new THREE.Mesh(new THREE.CapsuleGeometry(0.82, 4.6, 10, 20), brushedSteel);
-        hull.rotation.z = Math.PI / 2;
-        hull.position.set(0, 1.55, 0.6);
-        hull.userData.zoneId = zone.id;
-        subGroup.add(hull);
-        clickableMeshes.push(hull);
-
-        const sail = new THREE.Mesh(new THREE.BoxGeometry(1.25, 1.0, 0.55), matteArchWhite);
-        sail.position.set(0.45, 2.55, 0.6);
-        subGroup.add(sail);
-
-        const hullGlow = new THREE.Mesh(new THREE.BoxGeometry(5.4, 0.08, 1.7), neonMat);
-        hullGlow.position.set(0, 1.55, 0.6);
-        subGroup.add(hullGlow);
-        group.add(subGroup);
-
-        const legA = new THREE.Mesh(new THREE.BoxGeometry(0.48, 8.2, 0.48), matteArchWhite);
-        legA.position.set(-4.1, 4.4, 0.6);
-        const legB = legA.clone();
-        legB.position.x = 4.1;
-        const gantryTop = new THREE.Mesh(new THREE.BoxGeometry(9.6, 0.65, 0.8), brushedSteel);
-        gantryTop.position.set(0, 8.6, 0.6);
-        const gantryGlow = new THREE.Mesh(new THREE.BoxGeometry(9.6, 0.1, 0.86), neonMat);
-        gantryGlow.position.set(0, 8.25, 0.6);
-        group.add(legA, legB, gantryTop, gantryGlow);
-
-        animatedCallbacks.push((t) => {
-          subGroup.position.y = Math.sin(t * 1.2) * 0.09;
-        });
-      } else if (zone.id === 'popup') {
-        const lower = new THREE.Mesh(new THREE.BoxGeometry(6.2, 2.4, 3.0), brushedSteel);
-        lower.position.set(-0.6, 1.6, 0.8);
-        lower.userData.zoneId = zone.id;
-        group.add(lower);
-        clickableMeshes.push(lower);
-
-        const upper = new THREE.Mesh(new THREE.BoxGeometry(5.6, 2.2, 2.8), matteArchWhite);
-        upper.position.set(0.7, 3.9, 0.3);
-        upper.rotation.y = 0.22;
-        upper.userData.zoneId = zone.id;
-        group.add(upper);
-        clickableMeshes.push(upper);
-
-        const edge = addCrispEdges(group, 5.85, 2.32, 2.95, colorNum, 0.7, 3.9, 0.3, 0.9);
-        edge.rotation.y = 0.22;
-
-        const beaconCube = new THREE.Mesh(new THREE.BoxGeometry(1.1, 1.1, 1.1), softGlowMat);
-        beaconCube.position.set(-2.9, 4.2, 1.8);
-        group.add(beaconCube);
-        animatedCallbacks.push((t) => {
-          beaconCube.rotation.y = t * 0.9;
-          beaconCube.rotation.x = t * 0.6;
-          beaconCube.position.y = 4.1 + Math.sin(t * 2.1) * 0.25;
-        });
-      } else if (zone.id === 'corporate') {
-        const deck = new THREE.Mesh(new THREE.BoxGeometry(7.8, 0.8, 4.6), obsidianMat);
-        deck.position.set(0, 0.82, 0.5);
-        deck.userData.zoneId = zone.id;
-        group.add(deck);
-        clickableMeshes.push(deck);
-
-        const arch = new THREE.Mesh(
-          new THREE.TorusGeometry(4.2, 0.26, 12, 42, Math.PI),
-          matteArchWhite
-        );
-        arch.position.set(0, 1.2, 0.5);
-        group.add(arch);
-
-        const archLine = new THREE.Mesh(
-          new THREE.TorusGeometry(4.22, 0.07, 8, 42, Math.PI),
-          neonMat
-        );
-        archLine.position.set(0, 1.2, 0.82);
-        group.add(archLine);
-
-        const spotMat = new THREE.MeshBasicMaterial({
-          color: colorNum,
-          transparent: true,
-          opacity: 0.075,
-          side: THREE.DoubleSide,
-          depthWrite: false,
-        });
-        const s1 = new THREE.Mesh(new THREE.ConeGeometry(1.7, 5.8, 18, 1, true), spotMat);
-        s1.position.set(-2.1, 3.4, 0.2);
-        const s2 = s1.clone();
-        s2.position.x = 2.1;
-        group.add(s1, s2);
-        animatedCallbacks.push((t) => {
-          s1.rotation.z = Math.sin(t * 0.9) * 0.34;
-          s2.rotation.z = -Math.sin(t * 0.9 + 0.7) * 0.34;
-        });
-      } else if (zone.id === 'strategy') {
-        const cube = new THREE.Mesh(new THREE.BoxGeometry(5.8, 3.8, 5.8), darkGlass);
-        cube.position.set(0, 2.32, 0.4);
-        cube.userData.zoneId = zone.id;
-        group.add(cube);
-        clickableMeshes.push(cube);
-        addCrispEdges(group, 6.0, 4.0, 6.0, colorNum, 0, 2.32, 0.4, 0.8);
-
-        const holo1 = addCrispEdges(group, 4.4, 0.06, 4.4, colorNum, 0, 4.9, 0.4, 0.9);
-        const holo2 = addCrispEdges(group, 3.0, 0.06, 3.0, 0xffffff, 0, 5.65, 0.4, 0.85);
-        animatedCallbacks.push((t) => {
-          holo1.rotation.y = t * 0.45;
-          holo2.rotation.y = -t * 0.65;
-          holo2.position.y = 5.65 + Math.sin(t * 1.8) * 0.18;
-        });
-      } else if (zone.id === 'film') {
-        const wall = new THREE.Mesh(
-          new THREE.CylinderGeometry(4.6, 4.6, 4.2, 28, 1, true, Math.PI * 0.72, Math.PI * 0.56),
-          new THREE.MeshBasicMaterial({
-            color: colorNum,
-            transparent: true,
-            opacity: 0.78,
-            side: THREE.DoubleSide,
-          })
-        );
-        wall.position.set(0, 2.55, 0.4);
-        wall.userData.zoneId = zone.id;
-        group.add(wall);
-        clickableMeshes.push(wall);
-
-        const rail = new THREE.Mesh(new THREE.BoxGeometry(5.6, 0.14, 0.55), matteArchWhite);
-        rail.position.set(0.3, 0.52, 1.8);
-        group.add(rail);
-
-        const dolly = new THREE.Group();
-        const body = new THREE.Mesh(new THREE.BoxGeometry(1.0, 0.7, 0.7), brushedSteel);
-        body.position.y = 1.6;
-        const lens = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.28, 0.55, 16), neonMat);
-        lens.rotation.x = Math.PI / 2;
-        lens.position.set(0, 1.6, -0.5);
-        const stand = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.35, 1.0, 8), matteArchWhite);
-        stand.position.y = 0.95;
-        dolly.add(body, lens, stand);
-        dolly.position.set(0.3, 0.45, 1.8);
-        group.add(dolly);
-        animatedCallbacks.push((t) => {
-          dolly.position.x = 0.3 + Math.sin(t * 0.85) * 2.0;
-        });
-      }
+      // Dedicated GLB Building Slot mounted on this zone's plinth (rotated to face center!)
+      const modelContainer = new THREE.Group();
+      modelContainer.rotation.y = faceAngle;
+      group.add(modelContainer);
+      slotContainers.set(zone.id, modelContainer);
     });
 
-    // 8. Hero Character: Sleek Brushed-Titanium ARGOS Scout Drone + Ion Wake
+    // 8. Hero Character: Drone Rig + Dedicated GLB Drone Slot + Ion Wake
     const drone = new THREE.Group();
     drone.position.set(0, 2.1, 14.5);
     scene.add(drone);
 
-    const chassis = new THREE.Mesh(new THREE.CylinderGeometry(0.56, 0.38, 0.32, 8), brushedSteel);
-    const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.48, 0.14, 8), matteArchWhite);
-    cap.position.y = 0.2;
-    const visor = new THREE.Mesh(
-      new THREE.BoxGeometry(0.48, 0.15, 0.22),
-      new THREE.MeshBasicMaterial({ color: 0xb8ff1a })
-    );
-    visor.position.set(0, -0.02, -0.45);
-    drone.add(chassis, cap, visor);
+    const droneModelSlot = new THREE.Group();
+    drone.add(droneModelSlot);
+    slotContainers.set('drone', droneModelSlot);
 
-    const rotors: THREE.Mesh[] = [];
-    [Math.PI / 4, (3 * Math.PI) / 4, (-3 * Math.PI) / 4, -Math.PI / 4].forEach((ang) => {
-      const arm = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.07, 1.05), obsidianMat);
-      arm.position.set(Math.sin(ang) * 0.55, 0.04, Math.cos(ang) * 0.55);
-      arm.rotation.y = ang;
-      drone.add(arm);
-
-      const ring = new THREE.Mesh(
-        new THREE.TorusGeometry(0.35, 0.032, 8, 24),
-        new THREE.MeshBasicMaterial({ color: 0xb8ff1a })
-      );
-      ring.rotation.x = Math.PI / 2;
-      ring.position.set(Math.sin(ang) * 0.92, 0.09, Math.cos(ang) * 0.92);
-      drone.add(ring);
-      rotors.push(ring);
-    });
-
-    const droneSpot = new THREE.PointLight(0xb8ff1a, 10, 12, 2);
-    droneSpot.position.set(0, -0.4, 0);
+    const droneSpot = new THREE.PointLight(0xb8ff1a, 11, 14, 2);
+    droneSpot.position.set(0, -0.45, 0);
     drone.add(droneSpot);
 
     const trailCount = 24;
     const trailMeshes: THREE.Mesh[] = [];
     const trailGeo = new THREE.SphereGeometry(0.08, 6, 6);
     for (let i = 0; i < trailCount; i++) {
-      const mat = new THREE.MeshBasicMaterial({
-        color: 0xb8ff1a,
-        transparent: true,
-        opacity: (1 - i / trailCount) * 0.55,
-      });
-      const m = new THREE.Mesh(trailGeo, mat);
+      const m = new THREE.Mesh(
+        trailGeo,
+        new THREE.MeshBasicMaterial({
+          color: 0xb8ff1a,
+          transparent: true,
+          opacity: (1 - i / trailCount) * 0.55,
+        })
+      );
       m.position.copy(drone.position);
       scene.add(m);
       trailMeshes.push(m);
@@ -967,7 +764,73 @@ export const ArgosWorld3D: React.FC<ArgosWorld3DProps> = ({
     waypoint.position.y = 0.06;
     scene.add(waypoint);
 
-    // 9. GSAP Intro Camera Sweep (Skyline establishing shot -> Drone chase lock!)
+    // 9. Async GLB Loader & Live Slot Swapper
+    let isDisposed = false;
+
+    const mountGLBIntoSlot = async (
+      slotId: ModelSlotId,
+      overrideUrl?: string,
+      sourceName?: string
+    ) => {
+      const containerGroup = slotContainers.get(slotId);
+      if (!containerGroup) return;
+      const config = MODEL_MANIFEST[slotId];
+      const displaySource = sourceName || config.url;
+
+      onSlotStatusChangeRef.current(slotId, { status: 'loading', source: displaySource });
+
+      try {
+        const result = await loadGLBSlot(
+          config,
+          slotId === 'drone' ? undefined : (slotId as ZoneId),
+          overrideUrl
+        );
+        if (isDisposed) {
+          disposeObject3D(result.group);
+          return;
+        }
+
+        // Clear existing model in slot
+        while (containerGroup.children.length > 0) {
+          const old = containerGroup.children[0];
+          containerGroup.remove(old);
+          disposeObject3D(old);
+        }
+        slotMixers.delete(slotId);
+
+        // Mount new GLB with smooth GSAP scale pop-in!
+        result.group.scale.setScalar(0.01);
+        containerGroup.add(result.group);
+        gsap.to(result.group.scale, {
+          x: 1,
+          y: 1,
+          z: 1,
+          duration: 0.7,
+          ease: 'back.out(1.25)',
+        });
+
+        if (slotId !== 'drone') {
+          slotClickables.set(slotId, result.meshes);
+        }
+        if (result.mixer) {
+          slotMixers.set(slotId, result.mixer);
+        }
+
+        onSlotStatusChangeRef.current(slotId, { status: 'loaded', source: displaySource });
+      } catch (err) {
+        console.error(`[ARGOS GLB] Failed to load slot "${slotId}":`, err);
+        onSlotStatusChangeRef.current(slotId, { status: 'error', source: displaySource });
+      }
+    };
+
+    mountSlotFnRef.current = mountGLBIntoSlot;
+
+    // Kick off parallel non-blocking loads for Drone + HUB + all 6 Zone Buildings!
+    (Object.keys(MODEL_MANIFEST) as ModelSlotId[]).forEach((slotId) => {
+      mountGLBIntoSlot(slotId);
+    });
+
+    // 10. GSAP Intro Camera Sweep
     const introState = { offsetY: 32, offsetZ: 36, offsetX: 16, bloomBoost: 1.35 };
     const introTween = gsap.to(introState, {
       offsetY: 0,
@@ -978,7 +841,7 @@ export const ArgosWorld3D: React.FC<ArgosWorld3DProps> = ({
       ease: 'expo.out',
     });
 
-    // 10. Input, Click-to-Move, AND Drag-to-Orbit Camera
+    // 11. Input, Click-to-Move, and Drag-to-Orbit Camera
     const keys: Record<string, boolean> = {};
     let hoveredZone: ZoneId | null = null;
     let lastNearby: ZoneId | null = null;
@@ -1059,7 +922,7 @@ export const ArgosWorld3D: React.FC<ArgosWorld3DProps> = ({
       }
 
       raycaster.setFromCamera(pointer, camera);
-      const hits = raycaster.intersectObjects(clickableMeshes, false);
+      const hits = raycaster.intersectObjects(getAllClickables(), false);
       hoveredZone = (hits[0]?.object.userData.zoneId as ZoneId | undefined) ?? null;
       renderer.domElement.style.cursor = hoveredZone ? 'pointer' : 'crosshair';
     };
@@ -1069,13 +932,12 @@ export const ArgosWorld3D: React.FC<ArgosWorld3DProps> = ({
       isDragging = false;
       if (pausedRef.current || activeZoneRef.current) return;
 
-      // Treat short pointer tap (< 8px drag) as click-to-fly / enter billboard!
       if (dragMoved < 8) {
         markInteracted();
         updatePointer(e.clientX, e.clientY);
         raycaster.setFromCamera(pointer, camera);
 
-        const zoneHits = raycaster.intersectObjects(clickableMeshes, false);
+        const zoneHits = raycaster.intersectObjects(getAllClickables(), false);
         if (zoneHits.length > 0) {
           const zId = zoneHits[0].object.userData.zoneId as ZoneId;
           const zone = ZONES.find((z) => z.id === zId);
@@ -1124,7 +986,7 @@ export const ArgosWorld3D: React.FC<ArgosWorld3DProps> = ({
     renderer.domElement.addEventListener('pointerdown', handlePointerDown);
     renderer.domElement.addEventListener('pointermove', handlePointerMove);
 
-    // 11. Main Animation Loop
+    // 12. Render Loop
     const clock = new THREE.Clock();
     const vel = new THREE.Vector2(0, 0);
     const chasePos = new THREE.Vector3();
@@ -1144,6 +1006,9 @@ export const ArgosWorld3D: React.FC<ArgosWorld3DProps> = ({
       const dt = Math.min(clock.getDelta(), 0.05);
       const t = clock.elapsedTime;
 
+      // Update any embedded glTF animations
+      slotMixers.forEach((mixer) => mixer.update(dt));
+
       wetFloorMat.uniforms.uTime.value = t;
       wetFloorMat.uniforms.uDronePos.value.set(drone.position.x, drone.position.z);
       bloomEffect.intensity = introState.bloomBoost;
@@ -1157,8 +1022,6 @@ export const ArgosWorld3D: React.FC<ArgosWorld3DProps> = ({
           dt * 5
         );
       });
-
-      for (const fn of animatedCallbacks) fn(t, dt);
 
       strobes.forEach((s, idx) => {
         s.visible = Math.sin(t * 2.4 + idx * 1.7) > 0.35;
@@ -1177,7 +1040,7 @@ export const ArgosWorld3D: React.FC<ArgosWorld3DProps> = ({
       }
       rainGeo.attributes.position.needsUpdate = true;
 
-      // Drone movement relative to camera orbit yaw!
+      // Drone flight relative to camera orbit yaw
       const canControl = !pausedRef.current && !activeZoneRef.current;
       const boosting = canControl && Boolean(keys['shift']);
       let inputX = 0;
@@ -1196,7 +1059,6 @@ export const ArgosWorld3D: React.FC<ArgosWorld3DProps> = ({
         const len = Math.hypot(inputX, inputZ);
         inputX /= len;
         inputZ /= len;
-        // Rotate WASD input by current orbit yaw so "W" always flies forward on screen!
         const cosY = Math.cos(orbitYaw);
         const sinY = Math.sin(orbitYaw);
         ax = inputX * cosY + inputZ * sinY;
@@ -1230,7 +1092,7 @@ export const ArgosWorld3D: React.FC<ArgosWorld3DProps> = ({
       }
 
       const speed = vel.length();
-      drone.position.y = 2.05 + Math.sin(t * 2.8) * 0.14;
+      drone.position.y = 2.15 + Math.sin(t * 2.8) * 0.14;
 
       if (speed > 0.35) {
         const targetH = Math.atan2(-vel.x, -vel.y);
@@ -1257,11 +1119,6 @@ export const ArgosWorld3D: React.FC<ArgosWorld3DProps> = ({
       );
       drone.rotation.z = rollAngle;
 
-      rotors.forEach((r, idx) => {
-        r.rotation.z = t * (idx % 2 === 0 ? 15 : -15);
-      });
-
-      // Dynamic optical chromatic aberration reacts smoothly to speed & boost!
       const caAmount = 0.00045 + Math.min(0.0022, speed * 0.000075) + (boosting ? 0.0012 : 0);
       chromaticAberration.offset.x = THREE.MathUtils.lerp(chromaticAberration.offset.x, caAmount, dt * 6);
       chromaticAberration.offset.y = THREE.MathUtils.lerp(chromaticAberration.offset.y, caAmount, dt * 6);
@@ -1270,9 +1127,9 @@ export const ArgosWorld3D: React.FC<ArgosWorld3DProps> = ({
         trailMeshes[i].position.lerp(trailMeshes[i - 1].position, Math.min(1, dt * 22));
       }
       trailMeshes[0].position.set(
-        drone.position.x + Math.sin(droneHeading) * 0.6,
+        drone.position.x + Math.sin(droneHeading) * 0.65,
         drone.position.y,
-        drone.position.z + Math.cos(droneHeading) * 0.6
+        drone.position.z + Math.cos(droneHeading) * 0.65
       );
 
       const wpMat = waypoint.material as THREE.MeshBasicMaterial;
@@ -1306,7 +1163,6 @@ export const ArgosWorld3D: React.FC<ArgosWorld3DProps> = ({
         onNearbyZoneChangeRef.current(closest);
       }
 
-      // Smooth damped drag-orbit + GSAP intro + GSAP zone hero focus blend
       orbitYaw = THREE.MathUtils.lerp(orbitYaw, orbitYawTarget, dt * 6.5);
       orbitPitch = THREE.MathUtils.lerp(orbitPitch, orbitPitchTarget, dt * 6.5);
 
@@ -1360,6 +1216,8 @@ export const ArgosWorld3D: React.FC<ArgosWorld3DProps> = ({
     animate();
 
     return () => {
+      isDisposed = true;
+      mountSlotFnRef.current = null;
       introTween.kill();
       cancelAnimationFrame(rafId);
       window.removeEventListener('keydown', handleKeyDown);
