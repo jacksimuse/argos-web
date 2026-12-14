@@ -1,6 +1,9 @@
 # Dependencies
 node_modules/
 
+# Raw uncompressed source 3D models
+raw-models/
+
 # Build output
 dist/
 

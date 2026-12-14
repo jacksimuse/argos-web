@@ -17,9 +17,8 @@ export function getGLBLoader(): GLTFLoader {
   if (sharedLoader) return sharedLoader;
 
   const dracoLoader = new DRACOLoader();
-  // Lightweight Google-hosted Draco WASM decoder (only fetched if a .glb uses Draco compression)
-  dracoLoader.setDecoderPath('https://www.gstatic.com/draco/versioned/decoders/1.5.7/');
-  dracoLoader.setDecoderConfig({ type: 'js' });
+  // Local bundled Draco decoder (instant decoding, zero external CDN dependency)
+  dracoLoader.setDecoderPath('/draco/');
 
   const loader = new GLTFLoader();
   loader.setDRACOLoader(dracoLoader);
@@ -88,10 +87,10 @@ export function normalizeGLTF(
       const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
       mats.forEach((m) => {
         if (m && 'envMapIntensity' in m) {
-          (m as THREE.MeshStandardMaterial).envMapIntensity = Math.max(
-            (m as THREE.MeshStandardMaterial).envMapIntensity ?? 1,
-            1.15
-          );
+          const std = m as THREE.MeshStandardMaterial;
+          std.envMapIntensity = Math.max(std.envMapIntensity ?? 1, 1.45);
+          if (std.roughness > 0.78) std.roughness = 0.72;
+          std.needsUpdate = true;
         }
       });
     }

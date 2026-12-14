@@ -684,7 +684,8 @@ export const ArgosWorld3D: React.FC<ArgosWorld3DProps> = ({
       const bbWidth = zone.id === 'hub' ? 6.8 : 7.8;
       const bbHeight = bbWidth * (420 / 768);
       const bbGroup = new THREE.Group();
-      const faceAngle = zone.id === 'hub' ? 0 : Math.atan2(-zone.position[0], -zone.position[1]);
+      // Align billboard & building container +Z directly toward the circular drone arrival pad
+      const faceAngle = Math.atan2(zone.approachOffset[0], zone.approachOffset[1]);
       bbGroup.rotation.y = faceAngle;
       group.add(bbGroup);
 
