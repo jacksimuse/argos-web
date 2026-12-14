@@ -91,15 +91,7 @@ export function App() {
         onReady={handleReady}
       />
 
-      {/* Subtle Analog Cinema Film Grain + Soft Edge Vignette */}
-      <div className="pointer-events-none fixed inset-0 z-10 film-grain" />
-      <div
-        className="pointer-events-none fixed inset-0 z-10"
-        style={{
-          background:
-            'radial-gradient(ellipse 85% 85% at 50% 50%, transparent 55%, rgba(3,4,7,0.72) 100%)',
-        }}
-      />
+      {/* Post-processing (GPU Noise, Vignette, Chromatic Aberration, AgX) handled inside WebGL */}
 
       {/* Ultra-Fast Minimal Preloader Curtain */}
       <div
@@ -170,7 +162,7 @@ export function App() {
           }`}
         >
           <div className="font-mono text-[10px] sm:text-[11px] tracking-[0.22em] text-white/60 bg-[#050608]/55 backdrop-blur-sm px-4 py-1.5 border border-white/10 whitespace-nowrap">
-            WASD / CLICK TO FLY &nbsp;·&nbsp; SHIFT BOOST &nbsp;·&nbsp; CLICK BILLBOARD TO ENTER
+            WASD / CLICK TO FLY &nbsp;·&nbsp; DRAG TO ORBIT &nbsp;·&nbsp; SHIFT BOOST &nbsp;·&nbsp; CLICK BILLBOARD TO ENTER
           </div>
         </div>
       )}

@@ -1,5 +1,7 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ArrowUpRight } from 'lucide-react';
+import Lenis from 'lenis';
+import gsap from 'gsap';
 import { ARGOS_BRAND, PROJECTS, ZONES, ZoneId } from '../data/argosData';
 
 interface ListModeViewProps {
@@ -14,11 +16,48 @@ export const ListModeView: React.FC<ListModeViewProps> = ({
   onOpenContact,
 }) => {
   const [filter, setFilter] = useState<'all' | Exclude<ZoneId, 'hub'>>('all');
+  const wrapperRef = useRef<HTMLDivElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
   const workZones = ZONES.filter((z) => z.id !== 'hub');
   const filtered = filter === 'all' ? PROJECTS : PROJECTS.filter((p) => p.zoneId === filter);
 
+  useEffect(() => {
+    let lenis: Lenis | null = null;
+    let rafId = 0;
+    if (wrapperRef.current && contentRef.current) {
+      lenis = new Lenis({
+        wrapper: wrapperRef.current,
+        content: contentRef.current,
+        lerp: 0.09,
+        smoothWheel: true,
+      });
+      const raf = (time: number) => {
+        lenis?.raf(time);
+        rafId = requestAnimationFrame(raf);
+      };
+      rafId = requestAnimationFrame(raf);
+    }
+    const ctx = gsap.context(() => {
+      gsap.fromTo(
+        '.index-row',
+        { y: 16, opacity: 0 },
+        { y: 0, opacity: 1, duration: 0.5, stagger: 0.035, ease: 'power3.out' }
+      );
+    }, wrapperRef);
+
+    return () => {
+      ctx.revert();
+      cancelAnimationFrame(rafId);
+      lenis?.destroy();
+    };
+  }, [filter]);
+
   return (
-    <div className="fixed inset-0 z-40 bg-[#050608]/95 backdrop-blur-2xl overflow-y-auto argos-scroll animate-reveal">
+    <div
+      ref={wrapperRef}
+      className="fixed inset-0 z-40 bg-[#050608]/95 backdrop-blur-2xl overflow-y-auto argos-scroll"
+    >
+      <div ref={contentRef}>
       <header className="sticky top-0 z-20 flex items-center justify-between px-6 sm:px-10 py-5 bg-[#050608]/90 backdrop-blur-md border-b border-white/10">
         <div className="flex items-baseline gap-4">
           <span className="font-display text-3xl tracking-[0.14em] text-white">ARGOS</span>
@@ -110,7 +149,7 @@ export const ListModeView: React.FC<ListModeViewProps> = ({
               return (
                 <div
                   key={project.id}
-                  className="group py-6 grid grid-cols-1 md:grid-cols-12 gap-4 items-start hover:bg-white/[0.02] transition px-2 -mx-2"
+                  className="index-row group py-6 grid grid-cols-1 md:grid-cols-12 gap-4 items-start hover:bg-white/[0.02] transition px-2 -mx-2"
                 >
                   <div className="md:col-span-2 font-mono text-xs flex items-center gap-2">
                     <span className="text-white/35">{String(idx + 1).padStart(2, '0')}</span>
@@ -168,6 +207,7 @@ export const ListModeView: React.FC<ListModeViewProps> = ({
           </div>
         </footer>
       </main>
+      </div>
     </div>
   );
 };

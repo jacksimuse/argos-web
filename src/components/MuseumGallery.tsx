@@ -1,5 +1,7 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, ArrowUpRight, X } from 'lucide-react';
+import gsap from 'gsap';
+import Lenis from 'lenis';
 import { ARGOS_BRAND, PROJECTS, ProjectItem, ZONES, ZoneId } from '../data/argosData';
 
 interface MuseumGalleryProps {
@@ -16,11 +18,52 @@ export const MuseumGallery: React.FC<MuseumGalleryProps> = ({
   onOpenContact,
 }) => {
   const [expandedId, setExpandedId] = useState<string | null>(null);
+  const asideRef = useRef<HTMLElement>(null);
+  const scrollWrapperRef = useRef<HTMLDivElement>(null);
+  const scrollContentRef = useRef<HTMLDivElement>(null);
   const zone = ZONES.find((z) => z.id === zoneId)!;
   const zoneProjects = PROJECTS.filter((p) => p.zoneId === zoneId);
   const currentIdx = ZONES.findIndex((z) => z.id === zoneId);
   const prevZone = ZONES[(currentIdx - 1 + ZONES.length) % ZONES.length];
   const nextZone = ZONES[(currentIdx + 1) % ZONES.length];
+
+  // GSAP choreographed slide-in & staggered typography + Lenis smooth scroll
+  useEffect(() => {
+    const ctx = gsap.context(() => {
+      gsap.fromTo(
+        asideRef.current,
+        { x: 48, opacity: 0 },
+        { x: 0, opacity: 1, duration: 0.65, ease: 'expo.out' }
+      );
+      gsap.fromTo(
+        '.gsap-stagger',
+        { y: 18, opacity: 0 },
+        { y: 0, opacity: 1, duration: 0.6, stagger: 0.06, ease: 'power3.out', delay: 0.1 }
+      );
+    }, asideRef);
+
+    let lenis: Lenis | null = null;
+    let rafId = 0;
+    if (scrollWrapperRef.current && scrollContentRef.current) {
+      lenis = new Lenis({
+        wrapper: scrollWrapperRef.current,
+        content: scrollContentRef.current,
+        lerp: 0.1,
+        smoothWheel: true,
+      });
+      const raf = (time: number) => {
+        lenis?.raf(time);
+        rafId = requestAnimationFrame(raf);
+      };
+      rafId = requestAnimationFrame(raf);
+    }
+
+    return () => {
+      ctx.revert();
+      cancelAnimationFrame(rafId);
+      lenis?.destroy();
+    };
+  }, [zoneId]);
 
   const handleToggleProject = (item: ProjectItem) => {
     setExpandedId((prev) => (prev === item.id ? null : item.id));
@@ -37,8 +80,9 @@ export const MuseumGallery: React.FC<MuseumGalleryProps> = ({
 
       {/* Razor-sharp Samsy/Editorial Right Curtain */}
       <aside
+        ref={asideRef}
         key={zoneId}
-        className="pointer-events-auto relative w-full lg:w-[540px] xl:w-[600px] h-full bg-[#06080C]/88 backdrop-blur-2xl border-l border-white/10 flex flex-col animate-reveal"
+        className="pointer-events-auto relative w-full lg:w-[540px] xl:w-[600px] h-full bg-[#06080C]/88 backdrop-blur-2xl border-l border-white/10 flex flex-col"
       >
         {/* Hairline accent bar on top */}
         <div
@@ -90,10 +134,11 @@ export const MuseumGallery: React.FC<MuseumGalleryProps> = ({
           </div>
         </header>
 
-        {/* Scrollable Editorial Showcase */}
-        <div className="flex-1 overflow-y-auto argos-scroll px-6 sm:px-8 py-8 space-y-8">
+        {/* Scrollable Editorial Showcase (Lenis momentum scroll) */}
+        <div ref={scrollWrapperRef} className="flex-1 overflow-y-auto argos-scroll">
+          <div ref={scrollContentRef} className="px-6 sm:px-8 py-8 space-y-8">
           {/* Monumental Title Block */}
-          <div className="animate-reveal">
+          <div className="gsap-stagger">
             <div className="font-display text-5xl sm:text-6xl leading-[0.92] tracking-wide text-white mb-3">
               {zone.titleEn}
             </div>
@@ -104,7 +149,7 @@ export const MuseumGallery: React.FC<MuseumGalleryProps> = ({
           </div>
 
           {/* Capabilities Hairline List */}
-          <div className="animate-reveal-delay-1 grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-2 py-5 border-y border-white/10">
+          <div className="gsap-stagger grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-2 py-5 border-y border-white/10">
             {zone.capabilities.map((cap, i) => (
               <div key={cap} className="flex items-baseline gap-2.5 text-xs text-white/75">
                 <span className="font-mono text-[10px]" style={{ color: zone.color }}>
@@ -246,6 +291,7 @@ export const MuseumGallery: React.FC<MuseumGalleryProps> = ({
               </div>
             </div>
           )}
+          </div>
         </div>
 
         {/* Sticky Minimal Footer Action */}
