@@ -3,6 +3,7 @@ import * as T from 'three';
 import { ZoneConfig } from '../data/argosData';
 
 export interface Exhibit {
+  imageUrl?: string;
   title: string;
   client: string;
   year: string;
@@ -224,8 +225,59 @@ export function Interior({
     const scene = new T.Scene();
     const { screens, pool } = buildRoom(scene, zone, items);
     const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+    let disposed = false;
+    const loader = new T.TextureLoader();
+    items.forEach((item, i) => {
+      if (!item.imageUrl) return;
+      loader.load(item.imageUrl, (map) => {
+        if (disposed) {
+          map.dispose();
+          return;
+        }
+        map.colorSpace = T.SRGBColorSpace;
+        map.anisotropy = 4;
+        const screen = screens[i];
+        const mat = screen.material as T.MeshBasicMaterial;
+        mat.map?.dispose();
+        mat.map = map;
+        const ratio = map.image.width / map.image.height;
+        screen.scale.set(Math.min(1, ratio / 2), Math.min(1, 2 / ratio), 1);
+        invalidate();
+      });
+    });
+
+    // Sliding doors sit across the camera path, in front of the first bay.
+    const doorway = new T.Group();
+    scene.add(doorway);
+    const leaves = [-1, 1].map((side) => {
+      const leaf = new T.Group();
+      doorway.add(leaf);
+      const panel = new T.Mesh(
+        new T.BoxGeometry(22, 10, 0.25),
+        new T.MeshStandardMaterial({ color: 0x192436, metalness: 0.45, roughness: 0.5 }),
+      );
+      panel.position.x = side * 11;
+      leaf.add(panel);
+      for (const offset of [0.025, 0.17, 1.7]) {
+        const strip = new T.Mesh(
+          new T.BoxGeometry(offset === 0.025 ? 0.04 : 0.012, 10, 0.04),
+          new T.MeshBasicMaterial({ color: zone.color }),
+        );
+        strip.position.set(side * offset, 0, 0.14);
+        leaf.add(strip);
+      }
+      for (const y of [-1.35, 1.35]) {
+        const trim = new T.Mesh(
+          new T.BoxGeometry(22, 0.035, 0.06),
+          new T.MeshBasicMaterial({ color: 0x53637c }),
+        );
+        trim.position.set(side * 11, y, 0.13);
+        leaf.add(trim);
+      }
+      return leaf;
+    });
+    let start: number | undefined;
     let x = current.current * pitch,
-      depth = reduced ? 0 : 3,
       frame = 0;
     let drag: number | null = null,
       shift = 0;
@@ -233,8 +285,18 @@ export function Interior({
       frame = 0;
       const target = current.current * pitch + shift;
       x = reduced ? target : T.MathUtils.lerp(x, target, 0.13);
-      depth *= 0.89;
+      const now = performance.now();
+      start ??= now;
+      const progress = reduced ? 1 : Math.min(1, (now - start) / 1450);
+      const travel = T.MathUtils.smootherstep(progress, 0.12, 1);
+      const depth = 7.5 * (1 - travel);
+      const opening = T.MathUtils.smoothstep(progress, 0.08, 0.72);
+      doorway.visible = depth > 2.5;
+      leaves.forEach((leaf, i) => (leaf.position.x = (i ? 1 : -1) * opening * 2.65));
+      camera.fov = 48 + 13 * Math.sin(Math.PI * travel);
+      camera.updateProjectionMatrix();
       const distance = Math.max(10.35, 4.15 / (camera.aspect * Math.tan((Math.PI * camera.fov) / 360)));
+      doorway.position.set(0.32, 2.88, distance + 2.5);
       camera.position.set(x + 0.32, 2.88, distance + depth);
       camera.lookAt(x, 2.85, 0);
       pool.position.set(x, 3.6, 3.2);
@@ -289,6 +351,7 @@ export function Interior({
     };
     redraw.current = invalidate;
     return () => {
+      disposed = true;
       observer.disconnect();
       redraw.current = () => {};
       cancelAnimationFrame(frame);

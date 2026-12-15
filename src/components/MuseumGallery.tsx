@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { ArrowLeft, ArrowRight, ArrowUpRight, X } from 'lucide-react';
-import { ARGOS_BRAND, PROJECTS, ZONES, ZoneId } from '../data/argosData';
+import { ARGOS_BRAND, ZONES, ZoneId } from '../data/argosData';
+import { featured } from '../data/featured';
 import { Interior } from './Interior';
 
 interface MuseumGalleryProps {
@@ -33,12 +34,12 @@ export function MuseumGallery({
             color: z.color,
             summary: z.subtitle,
           }))
-        : PROJECTS.filter((p) => p.zoneId === zone.id).map((p) => ({ ...p, color: zone.color })),
+        : featured[zone.id].map((p) => ({ ...p, year: zone.code, color: zone.color })),
     [zone],
   );
   const item = items[index];
   const active = hub ? districts[index] : zone;
-  const project = PROJECTS.filter((p) => p.zoneId === zoneId)[index];
+  const project = zoneId === 'hub' ? undefined : featured[zoneId][index];
   useEffect(() => {
     function key(e: KeyboardEvent) {
       if (blocked || (e.target instanceof HTMLSelectElement && e.key.startsWith('Arrow'))) return;
@@ -158,7 +159,9 @@ export function MuseumGallery({
             {project.imageUrl && <img src={project.imageUrl} alt={item.title} />}
             <p className="text-white/80 leading-7">{project.description}</p>
             <p className="font-mono text-xs" style={{ color: item.color }}>
-              {project.highlightMetric}
+              <a href="https://agencyargos.com/" target="_blank" rel="noreferrer">
+                사진 출처 · ARGOS WORK ↗
+              </a>
             </p>
             <h3 className="border-t border-white/20 pt-5">프로젝트 수행 범위</h3>
             <p className="text-sm text-white/70 leading-7">{project.scopes.join(' · ')}</p>
