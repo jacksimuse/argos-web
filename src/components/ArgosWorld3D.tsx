@@ -593,29 +593,57 @@ export const ArgosWorld3D: React.FC<ArgosWorld3DProps> = ({
     });
 
     // 6. Living Orbital City Light Streams + Rain
-    const trafficStreaks: Array<{
-      mesh: THREE.Mesh;
-      radius: number;
-      angle: number;
-      speed: number;
-      y: number;
-    }> = [];
-    const streakGeo = new THREE.BoxGeometry(0.16, 0.12, 4.2);
-    const streakColors = [0xb8ff1a, 0x4da3ff, 0xff5c7a, 0xffffff, 0xffb84d];
-    for (let i = 0; i < 42; i++) {
-      const mesh = new THREE.Mesh(
-        streakGeo,
-        new THREE.MeshBasicMaterial({ color: streakColors[i % streakColors.length] })
-      );
-      trafficStreaks.push({
-        mesh,
+    // Project the orbital tangent into view space so the beam stays round even head-on.
+    const beamMaterial = new THREE.ShaderMaterial({
+      transparent: true,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      vertexShader: `
+        varying vec3 tint;
+        varying vec2 point;
+        varying float span;
+        void main() {
+          vec4 head = modelViewMatrix * instanceMatrix[3];
+          vec3 axis = mat3(modelViewMatrix) * instanceMatrix[2].xyz;
+          vec2 projected = axis.xy - head.xy * axis.z / min(head.z, -0.1);
+          span = length(projected);
+          vec2 dir = span > 0.0001 ? projected / span : vec2(1., 0.);
+          point = vec2(mix(-span - 1., 1., uv.x), uv.y * 2. - 1.);
+          head.xy += dir * point.x + vec2(-dir.y, dir.x) * point.y;
+          tint = instanceColor;
+          gl_Position = projectionMatrix * head;
+        }
+      `,
+      fragmentShader: `
+        varying vec3 tint;
+        varying vec2 point;
+        varying float span;
+        void main() {
+          float r = length(vec2(point.x - clamp(point.x, -span, 0.), point.y));
+          float fade = smoothstep(-span - 0.05, 0., point.x);
+          float core = 1. - smoothstep(0.025, 0.095, r);
+          float glow = 1.6 * exp(-12. * r) + 0.38 * exp(-4.5 * r);
+          float flare = exp(-6. * length(point));
+          vec3 light = tint * (glow + 2. * core) * fade
+                     + vec3(1.4 * core * fade * fade) + (tint * 4. + 1.) * flare;
+          gl_FragColor = vec4(light * (1. - smoothstep(0.75, 1., r)), 1.);
+        }
+      `,
+    });
+    const beams = new THREE.InstancedMesh(new THREE.PlaneGeometry(), beamMaterial, 42);
+    beams.frustumCulled = false;
+    beams.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    const colors = [0xb8ff1a, 0x15bbff, 0xff2869, 0x965aff, 0xff931a];
+    const trafficStreaks = Array.from({ length: beams.count }, (_, i) => {
+      beams.setColorAt(i, new THREE.Color(colors[i % colors.length]));
+      return {
         radius: 43 + (i % 4) * 5.2,
         angle: Math.random() * Math.PI * 2,
         speed: (i % 2 === 0 ? 1 : -1) * (0.12 + Math.random() * 0.16),
         y: 3.5 + (i % 5) * 4.2,
-      });
-      scene.add(mesh);
-    }
+      };
+    });
+    scene.add(beams);
 
     const rainCount = 340;
     const rainPositions = new Float32Array(rainCount * 3);
@@ -1068,11 +1096,15 @@ export const ArgosWorld3D: React.FC<ArgosWorld3DProps> = ({
         s.visible = Math.sin(t * 2.4 + idx * 1.7) > 0.35;
       });
 
-      for (const ts of trafficStreaks) {
+      trafficStreaks.forEach((ts, i) => {
         ts.angle += ts.speed * dt;
-        ts.mesh.position.set(Math.cos(ts.angle) * ts.radius, ts.y, Math.sin(ts.angle) * ts.radius);
-        ts.mesh.rotation.y = -ts.angle;
-      }
+        dummy.position.set(Math.cos(ts.angle) * ts.radius, ts.y, Math.sin(ts.angle) * ts.radius);
+        dummy.rotation.y = -ts.angle + (ts.speed < 0 ? Math.PI : 0);
+        dummy.scale.set(1, 1, 3 + Math.abs(ts.speed) * 15);
+        dummy.updateMatrix();
+        beams.setMatrixAt(i, dummy.matrix);
+      });
+      beams.instanceMatrix.needsUpdate = true;
 
       const rArr = rainGeo.attributes.position.array as Float32Array;
       for (let i = 0; i < rainCount; i++) {
@@ -1274,6 +1306,9 @@ export const ArgosWorld3D: React.FC<ArgosWorld3DProps> = ({
       });
       materials.forEach(material => material.dispose());
       towerTex.dispose();
+      beams.dispose();
+      beams.geometry.dispose();
+      beamMaterial.dispose();
       composer.dispose();
       renderer.dispose();
       if (renderer.domElement.parentNode === container) {
