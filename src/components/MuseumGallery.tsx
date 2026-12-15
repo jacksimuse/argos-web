@@ -85,7 +85,7 @@ export function MuseumGallery({
           <span className="text-xs text-white/75 bg-black/60 px-3 py-1.5">드래그 또는 ← → 로 이동</span>
         </div>
       </div>
-      <footer className="px-5 sm:px-10 py-4 sm:py-6 border-t border-white/20 max-h-[47dvh] overflow-auto">
+      <footer className="px-5 sm:px-10 pt-4 pb-16 sm:pt-6 border-t border-white/20 max-h-[47dvh] overflow-auto">
         <div className="flex items-center gap-4 mb-3">
           <span className="text-xs font-mono tracking-widest" style={{ color: item.color }}>
             {zone.code}　/　0{index + 1} — 0{items.length}
