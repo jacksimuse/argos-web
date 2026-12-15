@@ -304,15 +304,17 @@ export function App() {
         />
       )}
 
-      {/* Live-3D Split Editorial Gallery Curtain */}
+      {/* Indoor exhibition */}
       {activeZone && (
         <MuseumGallery
+          key={activeZone}
+          blocked={contactOpen}
           zoneId={activeZone}
           onClose={() => setActiveZone(null)}
           onNavigateZone={(nextId) => {
             ambientSound.playTone(540);
             setActiveZone(nextId);
-            setFlyToRequest({ zoneId: nextId, autoEnter: false, nonce: Date.now() });
+
           }}
           onOpenContact={handleOpenContact}
         />

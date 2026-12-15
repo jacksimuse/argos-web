@@ -328,6 +328,7 @@ export const ArgosWorld3D: React.FC<ArgosWorld3DProps> = ({
   useEffect(() => {
     activeZoneRef.current = activeZone;
     if (activeZone) {
+      autopilotRef.current = null;
       const z = ZONES.find((item) => item.id === activeZone);
       if (z) {
         gsap.to(focusPosRef.current, {
@@ -593,58 +594,6 @@ export const ArgosWorld3D: React.FC<ArgosWorld3DProps> = ({
     });
 
     // 6. Living Orbital City Light Streams + Rain
-    // Project the orbital tangent into view space so the beam stays round even head-on.
-    const beamMaterial = new THREE.ShaderMaterial({
-      transparent: true,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-      vertexShader: `
-        varying vec3 tint;
-        varying vec2 point;
-        varying float span;
-        void main() {
-          vec4 head = modelViewMatrix * instanceMatrix[3];
-          vec3 axis = mat3(modelViewMatrix) * instanceMatrix[2].xyz;
-          vec2 projected = axis.xy - head.xy * axis.z / min(head.z, -0.1);
-          span = length(projected);
-          vec2 dir = span > 0.0001 ? projected / span : vec2(1., 0.);
-          point = vec2(mix(-span - 1., 1., uv.x), uv.y * 2. - 1.);
-          head.xy += dir * point.x + vec2(-dir.y, dir.x) * point.y;
-          tint = instanceColor;
-          gl_Position = projectionMatrix * head;
-        }
-      `,
-      fragmentShader: `
-        varying vec3 tint;
-        varying vec2 point;
-        varying float span;
-        void main() {
-          float r = length(vec2(point.x - clamp(point.x, -span, 0.), point.y));
-          float fade = smoothstep(-span - 0.05, 0., point.x);
-          float core = 1. - smoothstep(0.025, 0.095, r);
-          float glow = 1.6 * exp(-12. * r) + 0.38 * exp(-4.5 * r);
-          float flare = exp(-6. * length(point));
-          vec3 light = tint * (glow + 2. * core) * fade
-                     + vec3(1.4 * core * fade * fade) + (tint * 4. + 1.) * flare;
-          gl_FragColor = vec4(light * (1. - smoothstep(0.75, 1., r)), 1.);
-        }
-      `,
-    });
-    const beams = new THREE.InstancedMesh(new THREE.PlaneGeometry(), beamMaterial, 42);
-    beams.frustumCulled = false;
-    beams.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    const colors = [0xb8ff1a, 0x15bbff, 0xff2869, 0x965aff, 0xff931a];
-    const trafficStreaks = Array.from({ length: beams.count }, (_, i) => {
-      beams.setColorAt(i, new THREE.Color(colors[i % colors.length]));
-      return {
-        radius: 43 + (i % 4) * 5.2,
-        angle: Math.random() * Math.PI * 2,
-        speed: (i % 2 === 0 ? 1 : -1) * (0.12 + Math.random() * 0.16),
-        y: 3.5 + (i % 5) * 4.2,
-      };
-    });
-    scene.add(beams);
-
     const rainCount = 340;
     const rainPositions = new Float32Array(rainCount * 3);
     for (let i = 0; i < rainCount; i++) {
@@ -739,10 +688,37 @@ export const ArgosWorld3D: React.FC<ArgosWorld3DProps> = ({
       portalBeacons.set(zone.id, portalPad);
       staticClickables.push(portalPad);
 
-      // District Point Light
-      const pLight = new THREE.PointLight(colorNum, zone.id === 'hub' ? 28 : 22, 28, 1.6);
-      pLight.position.set(0, 7.5, 0);
-      group.add(pLight);
+      // Fixed downlight. Only the building and its plinth receive the pool of light.
+      const spot = new THREE.SpotLight(colorNum, 220, 22, 0.43, 0.65, 1.8);
+      spot.position.set(zone.approachOffset[0] * .35, 14, zone.approachOffset[1] * .35);
+      spot.target.position.set(0, 1, 0);
+      group.add(spot, spot.target);
+      const lamp = new THREE.Mesh(new THREE.CylinderGeometry(.38, .38, .09, 24),
+        new THREE.MeshBasicMaterial({ color: colorNum }));
+      lamp.position.copy(spot.position);
+      group.add(lamp);
+      const shaft = new THREE.Mesh(new THREE.CylinderGeometry(.32, 4.6, 13, 48, 1, true),
+        new THREE.ShaderMaterial({
+          transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+          uniforms: { tint: { value: new THREE.Color(colorNum) } },
+          vertexShader: `
+            varying float strength;
+            void main(){
+              vec4 p = modelViewMatrix * vec4(position,1.);
+              float edge = abs(dot(normalize(normalMatrix * normal), normalize(-p.xyz)));
+              strength = (0.009 + 0.056 * pow(uv.y, 3.)) * smoothstep(4., 14., -p.z)
+                       * smoothstep(0., 0.65, edge) * smoothstep(0., 0.22, uv.y);
+              gl_Position = projectionMatrix * p;
+            }`,
+          fragmentShader: `
+            varying float strength;
+            uniform vec3 tint;
+            void main(){ gl_FragColor = vec4(tint, strength); }`,
+        }));
+      shaft.position.copy(spot.position).lerp(spot.target.position, .5);
+      shaft.quaternion.setFromUnitVectors(new THREE.Vector3(0,1,0),
+        spot.position.clone().sub(spot.target.position).normalize());
+      group.add(shaft);
 
       // In-World Architectural LED Billboard (behind the .glb building facing plaza!)
       const bbTex = createBillboardTexture(zone);
@@ -1073,6 +1049,14 @@ export const ArgosWorld3D: React.FC<ArgosWorld3DProps> = ({
     const animate = () => {
       rafId = requestAnimationFrame(animate);
       const dt = Math.min(clock.getDelta(), 0.05);
+      if (activeZoneRef.current) {
+        const room = ZONES.find(zone => zone.id === activeZoneRef.current)!;
+        drone.position.x = room.position[0] + room.approachOffset[0];
+        drone.position.z = room.position[1] + room.approachOffset[1];
+        orbitYaw = orbitYawTarget = Math.atan2(room.approachOffset[0], room.approachOffset[1]);
+        vel.set(0, 0);
+        return;
+      }
       const t = clock.elapsedTime;
 
       // Update any embedded glTF animations
@@ -1095,16 +1079,6 @@ export const ArgosWorld3D: React.FC<ArgosWorld3DProps> = ({
       strobes.forEach((s, idx) => {
         s.visible = Math.sin(t * 2.4 + idx * 1.7) > 0.35;
       });
-
-      trafficStreaks.forEach((ts, i) => {
-        ts.angle += ts.speed * dt;
-        dummy.position.set(Math.cos(ts.angle) * ts.radius, ts.y, Math.sin(ts.angle) * ts.radius);
-        dummy.rotation.y = -ts.angle + (ts.speed < 0 ? Math.PI : 0);
-        dummy.scale.set(1, 1, 3 + Math.abs(ts.speed) * 15);
-        dummy.updateMatrix();
-        beams.setMatrixAt(i, dummy.matrix);
-      });
-      beams.instanceMatrix.needsUpdate = true;
 
       const rArr = rainGeo.attributes.position.array as Float32Array;
       for (let i = 0; i < rainCount; i++) {
@@ -1306,9 +1280,6 @@ export const ArgosWorld3D: React.FC<ArgosWorld3DProps> = ({
       });
       materials.forEach(material => material.dispose());
       towerTex.dispose();
-      beams.dispose();
-      beams.geometry.dispose();
-      beamMaterial.dispose();
       composer.dispose();
       renderer.dispose();
       if (renderer.domElement.parentNode === container) {

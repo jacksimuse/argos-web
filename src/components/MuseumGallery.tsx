@@ -1,317 +1,183 @@
-import React, { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { ArrowLeft, ArrowRight, ArrowUpRight, X } from 'lucide-react';
-import gsap from 'gsap';
-import Lenis from 'lenis';
-import { ARGOS_BRAND, PROJECTS, ProjectItem, ZONES, ZoneId } from '../data/argosData';
+import { ARGOS_BRAND, PROJECTS, ZONES, ZoneId } from '../data/argosData';
+import { Interior } from './Interior';
 
 interface MuseumGalleryProps {
   zoneId: ZoneId;
+  blocked: boolean;
   onClose: () => void;
   onNavigateZone: (zoneId: ZoneId) => void;
   onOpenContact: (presetTopic?: string) => void;
 }
 
-export const MuseumGallery: React.FC<MuseumGalleryProps> = ({
+export function MuseumGallery({
   zoneId,
+  blocked,
   onClose,
   onNavigateZone,
   onOpenContact,
-}) => {
-  const [expandedId, setExpandedId] = useState<string | null>(null);
-  const asideRef = useRef<HTMLElement>(null);
-  const scrollWrapperRef = useRef<HTMLDivElement>(null);
-  const scrollContentRef = useRef<HTMLDivElement>(null);
+}: MuseumGalleryProps) {
+  const [index, select] = useState(0);
+  const [details, setDetails] = useState(false);
   const zone = ZONES.find((z) => z.id === zoneId)!;
-  const zoneProjects = PROJECTS.filter((p) => p.zoneId === zoneId);
-  const currentIdx = ZONES.findIndex((z) => z.id === zoneId);
-  const prevZone = ZONES[(currentIdx - 1 + ZONES.length) % ZONES.length];
-  const nextZone = ZONES[(currentIdx + 1) % ZONES.length];
-
-  // GSAP choreographed slide-in & staggered typography + Lenis smooth scroll
+  const hub = zoneId === 'hub';
+  const districts = ZONES.slice(1);
+  const items = useMemo(
+    () =>
+      zone.id === 'hub'
+        ? ZONES.slice(1).map((z) => ({
+            title: z.titleKo,
+            client: z.titleEn,
+            year: z.code,
+            color: z.color,
+            summary: z.subtitle,
+          }))
+        : PROJECTS.filter((p) => p.zoneId === zone.id).map((p) => ({ ...p, color: zone.color })),
+    [zone],
+  );
+  const item = items[index];
+  const active = hub ? districts[index] : zone;
+  const project = PROJECTS.filter((p) => p.zoneId === zoneId)[index];
   useEffect(() => {
-    const ctx = gsap.context(() => {
-      gsap.fromTo(
-        asideRef.current,
-        { x: 48, opacity: 0 },
-        { x: 0, opacity: 1, duration: 0.65, ease: 'expo.out' }
-      );
-      gsap.fromTo(
-        '.gsap-stagger',
-        { y: 18, opacity: 0 },
-        { y: 0, opacity: 1, duration: 0.6, stagger: 0.06, ease: 'power3.out', delay: 0.1 }
-      );
-    }, asideRef);
-
-    let lenis: Lenis | null = null;
-    let rafId = 0;
-    if (scrollWrapperRef.current && scrollContentRef.current) {
-      lenis = new Lenis({
-        wrapper: scrollWrapperRef.current,
-        content: scrollContentRef.current,
-        lerp: 0.1,
-        smoothWheel: true,
-      });
-      const raf = (time: number) => {
-        lenis?.raf(time);
-        rafId = requestAnimationFrame(raf);
-      };
-      rafId = requestAnimationFrame(raf);
+    function key(e: KeyboardEvent) {
+      if (blocked || (e.target instanceof HTMLSelectElement && e.key.startsWith('Arrow'))) return;
+      if (e.key === 'Escape' && details) {
+        e.stopImmediatePropagation();
+        setDetails(false);
+      }
+      if (e.key === 'ArrowRight') select((i) => Math.min(items.length - 1, i + 1));
+      if (e.key === 'ArrowLeft') select((i) => Math.max(0, i - 1));
     }
-
-    return () => {
-      ctx.revert();
-      cancelAnimationFrame(rafId);
-      lenis?.destroy();
-    };
-  }, [zoneId]);
-
-  const handleToggleProject = (item: ProjectItem) => {
-    setExpandedId((prev) => (prev === item.id ? null : item.id));
-  };
-
+    window.addEventListener('keydown', key, true);
+    return () => window.removeEventListener('keydown', key, true);
+  }, [blocked, details, items.length]);
   return (
-    <div className="pointer-events-none fixed inset-0 z-40 flex justify-end">
-      {/* Left side remains transparent so the live 3D landmark & glowing billboard breathe! */}
-      <div
-        onClick={onClose}
-        className="pointer-events-auto hidden lg:block flex-1 cursor-pointer"
-        title="클릭하여 3D 월드로 돌아가기"
-      />
-
-      {/* Razor-sharp Samsy/Editorial Right Curtain */}
-      <aside
-        ref={asideRef}
-        key={zoneId}
-        className="pointer-events-auto relative w-full lg:w-[540px] xl:w-[600px] h-full bg-[#06080C]/88 backdrop-blur-2xl border-l border-white/10 flex flex-col"
-      >
-        {/* Hairline accent bar on top */}
-        <div
-          className="h-[2px] w-full shrink-0"
-          style={{
-            background: `linear-gradient(90deg, ${zone.color}, transparent 85%)`,
-          }}
-        />
-
-        {/* Editorial Top Controls */}
-        <header className="flex items-center justify-between px-6 sm:px-8 py-5 border-b border-white/10 shrink-0">
-          <div className="flex items-center gap-3 font-mono text-[11px] tracking-[0.18em]">
-            <span style={{ color: zone.color }}>{zone.code}</span>
-            <span className="text-white/25">/</span>
-            <span className="text-white/60">{zone.architectureTag}</span>
-          </div>
-
-          <div className="flex items-center gap-4">
-            <div className="flex items-center gap-1">
+    <section
+      className="fixed inset-0 z-40 flex flex-col bg-[#080b11] text-white"
+      aria-label={zone.titleKo}
+    >
+      <header className="flex items-center justify-between px-4 sm:px-9 py-3 border-b border-white/15 gap-2">
+        <div className="flex items-center gap-4">
+          <span className="font-display text-3xl tracking-widest hidden sm:block">ARGOS</span>
+          <select
+            aria-label="전시관 선택"
+            value={zoneId}
+            onChange={(e) => onNavigateZone(e.target.value as ZoneId)}
+            className="bg-[#080b11] text-sm py-2 max-w-[56vw]"
+            style={{ color: zone.color }}
+          >
+            {ZONES.map((z) => (
+              <option key={z.id} value={z.id}>
+                {z.index}　{z.shortLabel}
+              </option>
+            ))}
+          </select>
+        </div>
+        <button onClick={onClose} className="flex items-center gap-2 text-sm py-2">
+          <ArrowLeft size={16} />
+          도시로 나가기
+        </button>
+      </header>
+      <div className="relative flex-1 min-h-0 overflow-hidden">
+        <Interior zone={zone} items={items} index={index} onSelect={select} />
+        <div className="absolute bottom-3 inset-x-0 text-center pointer-events-none">
+          <span className="text-xs text-white/75 bg-black/60 px-3 py-1.5">드래그 또는 ← → 로 이동</span>
+        </div>
+      </div>
+      <footer className="px-5 sm:px-10 py-4 sm:py-6 border-t border-white/20 max-h-[47dvh] overflow-auto">
+        <div className="flex items-center gap-4 mb-3">
+          <span className="text-xs font-mono tracking-widest" style={{ color: item.color }}>
+            {zone.code}　/　0{index + 1} — 0{items.length}
+          </span>
+          <div className="flex flex-1 gap-1">
+            {items.map((p, i) => (
               <button
-                onClick={() => {
-                  setExpandedId(null);
-                  onNavigateZone(prevZone.id);
-                }}
-                className="p-1.5 text-white/50 hover:text-white transition"
-                title={`이전: ${prevZone.shortLabel}`}
+                key={p.title}
+                aria-label={p.title}
+                aria-current={i === index}
+                onClick={() => select(i)}
+                className="flex-1 py-3"
               >
-                <ArrowLeft className="w-4 h-4" />
+                <span
+                  className="block h-[2px]"
+                  style={{ background: i === index ? item.color : '#394151' }}
+                />
               </button>
-              <button
-                onClick={() => {
-                  setExpandedId(null);
-                  onNavigateZone(nextZone.id);
-                }}
-                className="p-1.5 text-white/50 hover:text-white transition"
-                title={`다음: ${nextZone.shortLabel}`}
-              >
-                <ArrowRight className="w-4 h-4" />
-              </button>
-            </div>
-
-            <button
-              onClick={onClose}
-              className="inline-flex items-center gap-1.5 font-mono text-[11px] tracking-widest text-white/60 hover:text-white transition"
-            >
-              <span>ESC</span>
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-        </header>
-
-        {/* Scrollable Editorial Showcase (Lenis momentum scroll) */}
-        <div ref={scrollWrapperRef} className="flex-1 overflow-y-auto argos-scroll">
-          <div ref={scrollContentRef} className="px-6 sm:px-8 py-8 space-y-8">
-          {/* Monumental Title Block */}
-          <div className="gsap-stagger">
-            <div className="font-display text-5xl sm:text-6xl leading-[0.92] tracking-wide text-white mb-3">
-              {zone.titleEn}
-            </div>
-            <h1 className="text-xl sm:text-2xl font-semibold text-white/95 mb-3">
-              {zone.titleKo}
-            </h1>
-            <p className="text-sm text-white/60 leading-relaxed">{zone.subtitle}</p>
-          </div>
-
-          {/* Capabilities Hairline List */}
-          <div className="gsap-stagger grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-2 py-5 border-y border-white/10">
-            {zone.capabilities.map((cap, i) => (
-              <div key={cap} className="flex items-baseline gap-2.5 text-xs text-white/75">
-                <span className="font-mono text-[10px]" style={{ color: zone.color }}>
-                  0{i + 1}
-                </span>
-                <span>{cap}</span>
-              </div>
             ))}
           </div>
-
-          {zoneId === 'hub' ? (
-            /* HUB Editorial Content */
-            <div className="space-y-8 animate-reveal-delay-2">
-              <div className="grid grid-cols-2 gap-px bg-white/10 border border-white/10">
-                {ARGOS_BRAND.stats.map((s) => (
-                  <div key={s.label} className="bg-[#080A0F] p-5">
-                    <div className="font-display text-4xl text-white tracking-wide">{s.value}</div>
-                    <div className="font-mono text-[10px] tracking-[0.18em] text-[#B8FF1A] mt-1">
-                      {s.label}
-                    </div>
-                  </div>
-                ))}
-              </div>
-
-              <div className="space-y-3">
-                <div className="font-mono text-[10px] tracking-[0.2em] text-white/40">
-                  EXPLORE 06 DISTRICTS
-                </div>
-                <div className="divide-y divide-white/10 border-y border-white/10">
-                  {ZONES.filter((z) => z.id !== 'hub').map((z) => (
-                    <button
-                      key={z.id}
-                      onClick={() => onNavigateZone(z.id)}
-                      className="group w-full py-3.5 flex items-center justify-between text-left hover:pl-2 transition-all"
-                    >
-                      <div className="flex items-baseline gap-3">
-                        <span className="font-mono text-xs" style={{ color: z.color }}>
-                          {z.index}
-                        </span>
-                        <span className="text-sm font-medium text-white/90 group-hover:text-white">
-                          {z.titleKo}
-                        </span>
-                      </div>
-                      <ArrowUpRight className="w-4 h-4 text-white/30 group-hover:text-white transition" />
-                    </button>
-                  ))}
-                </div>
-              </div>
-            </div>
-          ) : (
-            /* Editorial Project Archive List */
-            <div className="space-y-1 animate-reveal-delay-2">
-              <div className="flex items-center justify-between pb-3 font-mono text-[10px] tracking-[0.2em] text-white/40">
-                <span>SELECTED ARCHIVE ({zoneProjects.length})</span>
-                <span>CLICK TO INSPECT</span>
-              </div>
-
-              <div className="divide-y divide-white/10 border-y border-white/10">
-                {zoneProjects.map((project, idx) => {
-                  const isOpen = expandedId === project.id || (expandedId === null && idx === 0);
-                  return (
-                    <article key={project.id} className="py-5">
-                      <button
-                        onClick={() => handleToggleProject(project)}
-                        className="w-full text-left group"
-                      >
-                        <div className="flex items-center justify-between font-mono text-[11px] mb-1.5">
-                          <span className="text-white/45 tracking-wider">
-                            {String(idx + 1).padStart(2, '0')} // {project.client}
-                          </span>
-                          <span className="text-white/40">{project.year}</span>
-                        </div>
-                        <div className="flex items-start justify-between gap-4">
-                          <h2 className="text-lg font-semibold text-white group-hover:text-[#B8FF1A] transition leading-snug">
-                            {project.title}
-                          </h2>
-                          <span
-                            className="font-mono text-xs shrink-0 mt-1 transition-transform duration-300"
-                            style={{ color: zone.color }}
-                          >
-                            {isOpen ? '—' : '+'}
-                          </span>
-                        </div>
-                      </button>
-
-                      {/* Smooth expanded project detail */}
-                      {isOpen && (
-                        <div className="mt-4 space-y-4 animate-reveal">
-                          {project.imageUrl && (
-                            <div className="aspect-[16/9] w-full overflow-hidden border border-white/10 bg-black">
-                              <img
-                                src={project.imageUrl}
-                                alt={project.title}
-                                loading="lazy"
-                                className="w-full h-full object-cover"
-                              />
-                            </div>
-                          )}
-
-                          {project.highlightMetric && (
-                            <div
-                              className="font-mono text-[11px] tracking-[0.14em]"
-                              style={{ color: zone.color }}
-                            >
-                              {project.highlightMetric}
-                            </div>
-                          )}
-
-                          <p className="text-sm text-white/70 leading-relaxed">
-                            {project.description}
-                          </p>
-
-                          <div className="flex flex-wrap gap-x-3 gap-y-1.5 pt-1">
-                            {project.scopes.map((scope) => (
-                              <span
-                                key={scope}
-                                className="font-mono text-[11px] text-white/50"
-                              >
-                                #{scope}
-                              </span>
-                            ))}
-                          </div>
-
-                          <div className="pt-2">
-                            <button
-                              onClick={() => onOpenContact(`${zone.titleKo} — ${project.title}`)}
-                              className="inline-flex items-center gap-1.5 font-mono text-xs tracking-wider pb-0.5 border-b transition hover:opacity-80"
-                              style={{ color: zone.color, borderColor: zone.color }}
-                            >
-                              <span>유사 프로젝트 문의</span>
-                              <ArrowUpRight className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        </div>
-                      )}
-                    </article>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-          </div>
+          <button
+            aria-label="이전 전시"
+            disabled={!index}
+            className="disabled:opacity-25 p-1"
+            onClick={() => select(index - 1)}
+          >
+            <ArrowLeft />
+          </button>
+          <button
+            aria-label="다음 전시"
+            disabled={index === items.length - 1}
+            className="disabled:opacity-25 p-1"
+            onClick={() => select(index + 1)}
+          >
+            <ArrowRight />
+          </button>
         </div>
-
-        {/* Sticky Minimal Footer Action */}
-        <footer className="px-6 sm:px-8 py-4 border-t border-white/10 bg-[#05070A]/90 flex items-center justify-between shrink-0">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div aria-live="polite">
+            <h2 className="font-semibold text-lg sm:text-2xl tracking-tight">{item.title}</h2>
+            <p className="text-xs sm:text-sm text-white/65 mt-1.5">{item.summary}</p>
+          </div>
           <button
-            onClick={onClose}
-            className="font-mono text-[11px] tracking-widest text-white/55 hover:text-white transition"
+            className="shrink-0 px-5 py-3 text-sm font-bold text-black flex items-center justify-center gap-4"
+            style={{ background: item.color }}
+            onClick={() => (hub ? onNavigateZone(active.id) : setDetails(true))}
           >
-            ← RETURN TO CITY
+            {hub ? '전시관 입장' : '작품 해설'} <ArrowUpRight size={17} />
           </button>
-          <button
-            onClick={() => onOpenContact(zone.titleKo)}
-            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-bold tracking-wide text-black transition hover:brightness-110"
-            style={{ backgroundColor: zone.color }}
+        </div>
+        {hub && <p className="text-xs text-white/60 mt-3">{ARGOS_BRAND.subCopy}</p>}
+      </footer>
+      {details && project && (
+        <div className="absolute inset-0 bg-black/45 flex justify-end" onClick={() => setDetails(false)}>
+          <aside
+            key={index}
+            className="bg-[#0c1018] w-full max-w-md overflow-auto p-7 space-y-6 animate-reveal"
+            onClick={(e) => e.stopPropagation()}
           >
-            <span>프로젝트 문의</span>
-            <ArrowUpRight className="w-3.5 h-3.5" />
-          </button>
-        </footer>
-      </aside>
-    </div>
+            <div className="flex justify-between items-center text-sm" style={{ color: item.color }}>
+              {zone.titleKo}
+              <button autoFocus aria-label="해설 닫기" onClick={() => setDetails(false)}>
+                <X />
+              </button>
+            </div>
+            <p className="text-xs font-mono">
+              {item.year}　/　{item.client}
+            </p>
+            <h2 className="text-2xl font-bold">{item.title}</h2>
+            {project.imageUrl && <img src={project.imageUrl} alt={item.title} />}
+            <p className="text-white/80 leading-7">{project.description}</p>
+            <p className="font-mono text-xs" style={{ color: item.color }}>
+              {project.highlightMetric}
+            </p>
+            <h3 className="border-t border-white/20 pt-5">프로젝트 수행 범위</h3>
+            <p className="text-sm text-white/70 leading-7">{project.scopes.join(' · ')}</p>
+            <h3>{zone.shortLabel} 주요 서비스</h3>
+            <ul className="text-sm text-white/70 space-y-2">
+              {zone.capabilities.map((c) => (
+                <li key={c}>{c}</li>
+              ))}
+            </ul>
+            <button
+              className="px-5 py-3 text-black font-semibold"
+              style={{ background: item.color }}
+              onClick={() => onOpenContact(zone.titleKo + ' — ' + item.title)}
+            >
+              프로젝트 문의
+            </button>
+          </aside>
+        </div>
+      )}
+    </section>
   );
-};
+}
