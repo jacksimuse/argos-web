@@ -1,3 +1,4 @@
+import { toCreasedNormals } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import * as THREE from 'three';
 import { GLTFLoader, GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
@@ -83,13 +84,18 @@ export function normalizeGLTF(
         mesh.userData.zoneId = zoneId;
       }
       meshes.push(mesh);
+      // Smooth across UV seams while preserving hard architectural edges.
+      if (!mesh.geometry.hasAttribute("normal") && !(mesh as THREE.SkinnedMesh).isSkinnedMesh && !mesh.morphTargetInfluences) {
+        mesh.geometry = toCreasedNormals(mesh.geometry, Math.PI / 4);
+      }
 
       const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
       mats.forEach((m) => {
         if (m && 'envMapIntensity' in m) {
           const std = m as THREE.MeshStandardMaterial;
-          std.envMapIntensity = Math.max(std.envMapIntensity ?? 1, 1.45);
-          if (std.roughness > 0.78) std.roughness = 0.72;
+          if (mesh.geometry.hasAttribute("normal")) std.flatShading = false;
+          if (std.map) std.map.anisotropy = 8;
+          std.envMapIntensity = 0.85;
           std.needsUpdate = true;
         }
       });

@@ -1,6 +1,6 @@
 /**
  * Batch-optimizes .glb files placed in raw-models/ into public/models/
- * using @gltf-transform/cli (Draco mesh compression + WebP 1024px textures).
+ * using @gltf-transform/cli (Draco geometry only, original textures and triangle density).
  *
  * Usage:
  *   mkdir -p raw-models && cp ~/Downloads/my-drone.glb raw-models/drone.glb
@@ -33,7 +33,7 @@ for (const file of files) {
   const beforeMB = (fs.statSync(input).size / (1024 * 1024)).toFixed(2);
   console.log(`Optimizing ${file} (${beforeMB} MB)...`);
   execSync(
-    `npx -y @gltf-transform/cli optimize "${input}" "${output}" --compress draco --texture-compress webp --texture-size 1024`,
+    `npx -y @gltf-transform/cli@4.5.1 draco "${input}" "${output}" --quantize-position 16 --quantize-texcoord 16`,
     { stdio: 'inherit' }
   );
   const afterMB = (fs.statSync(output).size / (1024 * 1024)).toFixed(2);

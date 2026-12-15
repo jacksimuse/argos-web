@@ -57,10 +57,10 @@ function createSkyscraperTexture(): THREE.CanvasTexture {
   c.width = 256;
   c.height = 512;
   const ctx = c.getContext('2d')!;
-  ctx.fillStyle = '#06080c';
+  ctx.fillStyle = '#18263b';
   ctx.fillRect(0, 0, 256, 512);
 
-  ctx.fillStyle = '#0c1018';
+  ctx.fillStyle = '#101827';
   for (let x = 0; x < 256; x += 32) {
     ctx.fillRect(x, 0, 4, 512);
   }
@@ -417,7 +417,7 @@ export const ArgosWorld3D: React.FC<ArgosWorld3DProps> = ({
       stencil: false,
       depth: false,
     });
-    const dpr = Math.min(window.devicePixelRatio, 1.75);
+    const dpr = Math.min(window.devicePixelRatio, 2);
     renderer.setPixelRatio(dpr);
     renderer.setSize(container.clientWidth, container.clientHeight);
     renderer.toneMapping = THREE.NoToneMapping;
@@ -458,7 +458,7 @@ export const ArgosWorld3D: React.FC<ArgosWorld3DProps> = ({
     });
 
     const chromaticAberration = new ChromaticAberrationEffect({
-      offset: new THREE.Vector2(0.00045, 0.00045),
+      offset: new THREE.Vector2(0, 0),
       radialModulation: true,
       modulationOffset: 0.32,
     });
@@ -467,7 +467,7 @@ export const ArgosWorld3D: React.FC<ArgosWorld3DProps> = ({
       premultiply: true,
       blendFunction: BlendFunction.SOFT_LIGHT,
     });
-    noiseEffect.blendMode.opacity.value = 0.2;
+    noiseEffect.blendMode.opacity.value = 0.045;
 
     const vignetteEffect = new VignetteEffect({
       eskil: false,
@@ -508,40 +508,80 @@ export const ArgosWorld3D: React.FC<ArgosWorld3DProps> = ({
     floor.name = 'ground';
     scene.add(floor);
 
-    // 5. Surrounding Metropolis Skyline (170 towers in 1 InstancedMesh draw call)
-    const towerCount = 170;
+    // Three concentric streets. Batch the glass, structural trim and lights separately.
     const towerTex = createSkyscraperTexture();
-    const skyline = new THREE.InstancedMesh(
-      new THREE.BoxGeometry(1, 1, 1),
-      new THREE.MeshStandardMaterial({
-        map: towerTex,
-        emissiveMap: towerTex,
-        emissive: new THREE.Color(0xffffff),
-        emissiveIntensity: 0.75,
-        roughness: 0.42,
-        metalness: 0.62,
-      }),
-      towerCount
-    );
+    towerTex.anisotropy = 4;
+    const glass = new THREE.MeshStandardMaterial({
+      map: towerTex, emissiveMap: towerTex, emissive: 0x75839a,
+      roughness: 0.48, metalness: 0.32,
+    });
+    // Keep window spacing constant across different tower widths and heights.
+    glass.onBeforeCompile = shader => {
+      shader.vertexShader = shader.vertexShader.replace('#include <uv_vertex>', `
+        #include <uv_vertex>
+        vec2 span = vec2(length(instanceMatrix[abs(normal.x) > 0.5 ? 2 : 0].xyz),
+                         length(instanceMatrix[1].xyz));
+        vMapUv = uv * span / vec2(10., 22.) + fract(instanceMatrix[3].xz);
+        vEmissiveMapUv = vMapUv;
+      `);
+    };
+    const materials = [glass, new THREE.MeshStandardMaterial({
+      roughness: 0.55, metalness: 0.48,
+    }), new THREE.MeshBasicMaterial()];
+    const batches: { matrix: THREE.Matrix4; color: THREE.Color }[][] = [[], [], []];
     const dummy = new THREE.Object3D();
     const beaconPositions: THREE.Vector3[] = [];
-    for (let i = 0; i < towerCount; i++) {
-      const angle = (i / towerCount) * Math.PI * 2 + (Math.random() - 0.5) * 0.12;
-      const dist = 52 + Math.random() * 58;
-      const w = 3.5 + Math.random() * 6.5;
-      const d = 3.5 + Math.random() * 6.5;
-      const h = 14 + Math.pow(Math.random(), 1.35) * 54;
-      const x = Math.cos(angle) * dist;
-      const z = Math.sin(angle) * dist;
-      dummy.position.set(x, h * 0.5, z);
-      dummy.scale.set(w, h, d);
-      dummy.rotation.y = Math.floor(Math.random() * 4) * (Math.PI / 2);
-      dummy.updateMatrix();
-      skyline.setMatrixAt(i, dummy.matrix);
-      if (h > 40 && i % 3 === 0) beaconPositions.push(new THREE.Vector3(x, h + 0.6, z));
-    }
-    skyline.instanceMatrix.needsUpdate = true;
-    scene.add(skyline);
+    let seed = 810;
+    const random = () => THREE.MathUtils.seededRandom(++seed);
+    [32, 48, 64].forEach((count, ring) => {
+      for (let i = 0; i < count; i++) {
+        const angle = (i + ring * 0.37) * Math.PI * 2 / count;
+        const dist = 55 + ring * 21 + random() * 6;
+        const x = Math.cos(angle) * dist, z = Math.sin(angle) * dist;
+        const yaw = -angle + (i % 2 ? 0.46 : -0.55);
+        const w = 4 + random() * 3, d = 4 + random() * 3;
+        const h = 6 + ring * 10 + random() * (13 + ring * 10);
+        const box = (batch: number, color: number, y: number, width: number,
+                     height: number, depth: number, dx = 0, dz = 0) => {
+          dummy.position.set(x + dx * Math.cos(yaw) + dz * Math.sin(yaw), y,
+                             z - dx * Math.sin(yaw) + dz * Math.cos(yaw));
+          dummy.rotation.y = yaw;
+          dummy.scale.set(width, height, depth);
+          dummy.updateMatrix();
+          batches[batch].push({ matrix: dummy.matrix.clone(), color: new THREE.Color(color) });
+        };
+        const tint = [0xb4d4ff, 0x819bb8, 0xd4e1ff][i % 3];
+        const steel = 0x293b55;
+        const led = [0x69baff, 0x9784ff, 0x89ceff, 0xb8ff45][i % 4];
+        box(0, tint, h / 2, w, h, d);
+        box(1, steel, h, w + .25, .35, d + .25);
+        const top = h * (.1 + random() * .31);
+        box(0, tint, h + top / 2, w * .68, top, d * .7);
+        box(1, steel, h + top, w * .71, .3, d * .73);
+        if (i % 3 === 0) box(2, led, h - .23, w + .12, .12, d + .12);
+        if (ring < 2) {
+          for (let y = 1; y < h - .5; y += 3.6)
+            box(1, steel, y, w + .38, .22, d + .38);
+          for (const side of [-1, 1]) {
+            box(1, steel, h / 2, .48, h, .48, -w / 2, side * d / 2);
+          }
+          if (i % 4 === 1) box(2, led, h * .65, .09, h * .64, .13, -w / 2 - .25, d / 2);
+        }
+        if (h > 30 && i % 3 === 0) {
+          box(1, steel, h + top + 1, .15, 2, .15);
+          beaconPositions.push(new THREE.Vector3(x, h + top + 2, z));
+        }
+      }
+    });
+    const skyline = batches.map((parts, index) => {
+      const mesh = new THREE.InstancedMesh(new THREE.BoxGeometry(), materials[index], parts.length);
+      parts.forEach(({ matrix, color }, i) => {
+        mesh.setMatrixAt(i, matrix);
+        mesh.setColorAt(i, color);
+      });
+      scene.add(mesh);
+      return mesh;
+    });
 
     const strobeGeo = new THREE.SphereGeometry(0.26, 6, 6);
     const strobeMat = new THREE.MeshBasicMaterial({ color: 0xff3b4e });
@@ -837,7 +877,7 @@ export const ArgosWorld3D: React.FC<ArgosWorld3DProps> = ({
       offsetY: 0,
       offsetZ: 0,
       offsetX: 0,
-      bloomBoost: 0.88,
+      bloomBoost: 0.6,
       duration: 2.2,
       ease: 'expo.out',
     });
@@ -1120,7 +1160,7 @@ export const ArgosWorld3D: React.FC<ArgosWorld3DProps> = ({
       );
       drone.rotation.z = rollAngle;
 
-      const caAmount = 0.00045 + Math.min(0.0022, speed * 0.000075) + (boosting ? 0.0012 : 0);
+      const caAmount = Math.min(0.00018, speed * 0.000008) + (boosting ? 0.00008 : 0);
       chromaticAberration.offset.x = THREE.MathUtils.lerp(chromaticAberration.offset.x, caAmount, dt * 6);
       chromaticAberration.offset.y = THREE.MathUtils.lerp(chromaticAberration.offset.y, caAmount, dt * 6);
 
@@ -1228,6 +1268,12 @@ export const ArgosWorld3D: React.FC<ArgosWorld3DProps> = ({
       renderer.domElement.removeEventListener('pointerdown', handlePointerDown);
       renderer.domElement.removeEventListener('pointermove', handlePointerMove);
       envRT.dispose();
+      skyline.forEach(mesh => {
+        mesh.dispose();
+        mesh.geometry.dispose();
+      });
+      materials.forEach(material => material.dispose());
+      towerTex.dispose();
       composer.dispose();
       renderer.dispose();
       if (renderer.domElement.parentNode === container) {
